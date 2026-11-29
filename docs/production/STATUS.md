@@ -110,7 +110,7 @@ two and a half hours when the push began, and both builds were cut off 75 minute
 
 | System | State |
 | --- | --- |
-| world | stub |
+| world | built (72 unit tests; smoke passes; the bot reaches victory in the three-zone level) |
 | render | stub |
 | player | stub |
 | weapons | stub |

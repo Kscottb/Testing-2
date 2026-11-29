@@ -36,7 +36,7 @@ cannot finish cleanly in one session is split into smaller parts first.
 | Push | Work | State |
 | --- | --- | --- |
 | 0 | foundation, combat, fx | done |
-| 1 | world + render | next |
+| 1 | world + render | being finished: the first run (Nov 21) hit the usage limit with both builds in their final checks; the partial work was committed and the second run (Nov 28) completes them |
 | 2 | player + enemies-core (manager, skitter, tick, riveter) | |
 | 3 | weapons + enemies-elite (wasp, lancer, bulwark) | |
 | 4 | director + boss (conductor) | |
@@ -57,8 +57,13 @@ cannot finish cleanly in one session is split into smaller parts first.
    `args: { key, done: [systems already built], scratch }`. Keys: `world`, `render`, `player`,
    `enemies-core`, `weapons`, `enemies-elite`, `director`, `boss`, `ui`, `audio`.
 4. **When a system reports back**: save its report as `build/<key>.report.json`, mark it in the tables here,
-   commit and push. A system that returns no report was interrupted: it is the first thing the next push
-   finishes, before anything new starts.
+   commit and push. While the builds run, commit and push a snapshot of the tree every 25 minutes or so, so
+   that an interruption never leaves work only on the container.
+   A system that returns no report was interrupted: it is the first thing the next push finishes, before
+   anything new starts. To finish it, commit the partial tree, run the baseline gates on it, read the end of
+   the interrupted agent's transcript and `<scratch>/<key>/HANDOVER.md` (every build keeps that running log),
+   and launch the same script with an extra `handover` argument: a few lines on what was already built and
+   verified. The new engineer audits the existing code, finishes it and reports.
 5. **When both are in**: run all gates on the combined tree (step 2 plus
    `node tools/campaign.mjs --mode dist --god 1`), fix or record any failure, mark the push done here, commit,
    push, and stop. Never start a third system in the same push.
@@ -66,8 +71,10 @@ cannot finish cleanly in one session is split into smaller parts first.
 ### Schedule
 
 A scheduled task ("Static Horizon weekly push") fires every Saturday at 9:36 PM Pacific time and runs exactly
-one push. The weekend night slot keeps it clear of other weekday work that shares the same usage allowance. Measured cost of a push of two systems: roughly 40 % of one
-five-hour session and about 6 % of the weekly allowance.
+one push. The weekend night slot keeps it clear of other weekday work that shares the same usage allowance.
+Measured cost of a push of two systems: roughly 40 % of one five-hour session and about 6 % of the weekly
+allowance. That only holds when the five-hour window is fresh: on Nov 21 the window had been open for about
+two and a half hours when the push began, and both builds were cut off 75 minutes in.
 
 ### Notes for the later pushes
 

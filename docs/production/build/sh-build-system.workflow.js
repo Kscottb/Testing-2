@@ -58,6 +58,16 @@ const doneText = done.length
   ? 'these systems are already the real implementations: ' + done.join(', ') + ' (plus core, physics and nav, which are finished foundation code)'
   : 'only core, physics and nav are finished foundation code so far'
 
+// Set args.handover when a previous run of this key was interrupted: a few lines on the state it left behind.
+const handover = (args && args.handover) || ''
+const handoverLines = handover
+  ? [
+      '',
+      'YOU ARE TAKING OVER INTERRUPTED WORK. A previous engineer built this system and was cut off before reporting; the code in your directory is theirs. Do not start over and do not restyle what works. Read ALL of it first (every file in your directory, tests included), then: (1) audit it against the contract and against every bullet of the assignment, one by one, with the eyes of a reviewer who did not write it, and list the gaps and bugs you find; (2) fix them; (3) finish whatever verification is still missing in the running game; (4) run the gates; (5) write the report. The previous engineer left no notes, so reconstruct the contract requests, judgement calls and integration notes from the code and its comments as you read. What is known about the state they left:',
+      handover,
+    ]
+  : []
+
 const visualLine = m.visual
   ? '- Verify for real, not by reading: the unit tests the assignment lists (npx vitest run src/<your dir>), the filtered type-check from brief section 7, and the RUNNING GAME through the harness in dev mode on your port. Take screenshots into your scratch directory and LOOK at them with the Read tool (960x540 at device scale 1 is enough for your own checks). Judge them the way an art director would and iterate until they hold up: composition, readability at a glance, the colour script, glow, silhouette, scale. For anything animated take a short sequence of frames. A feature you have not seen working in the browser is not done.'
   : '- Verify for real, not by reading: the unit tests the assignment lists (npx vitest run src/<your dir>), the filtered type-check from brief section 7, and the RUNNING GAME through the harness in dev mode on your port, using the measurement hooks your assignment names. A feature you have not measured or exercised in the browser is not done.'
@@ -75,8 +85,10 @@ const PROMPT = [
   'STATE OF THE REPO: ' + doneText + '. Every other system is still a tiny gray-box stub that only satisfies the interface (a stub fx system draws nothing, a stub audio system is silent, the stub world is a flat floor with a few boxes). Code only against the contract, never against the internals of a stub or of another system.',
   '',
   'YOU OWN: ' + m.owns + ' . Edit nothing else (brief section 7). Your dev-server port is ' + m.port + ' . Your scratch directory is ' + scratch + ' (create it; all temporary files and screenshots go there).',
+  ...handoverLines,
   '',
   'HOW TO WORK',
+  '- Keep a running log in ' + scratch + '/HANDOVER.md from the start and append to it after every milestone: what is implemented, what you have verified live and how, and every contract request, judgement call and integration note the moment you make or notice it. If you are interrupted, the next engineer continues from that file, so never let it fall more than one milestone behind.',
   '- Plan the module layout first: several focused files inside your directory; the entry point keeps the factory name and signature the contract prescribes.',
   '- Implement everything in the assignment. Where the assignment, the brief and the contract disagree, the contract wins. Where the contract is silent, the rulings in brief section 8 apply, then your best judgement: record every such judgement call in your report.',
   '- Performance is part of correctness: no allocation in per-frame paths (pool, reuse scratch objects), instancing or merged geometry to stay inside the draw-call budgets of the brief, never change the number of lights, no shader recompiles at runtime, everything warmed in init().',

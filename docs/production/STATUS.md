@@ -14,15 +14,16 @@ Everything needed to resume is in this folder.
 - Playwright harness in `tools/` (`smoke.mjs`, `campaign.mjs`, `shots.mjs`), including a sandboxed-embed mode.
 - Per-system assignments aligned with the frozen contract (`assign/*.md`), rulings in `BRIEF.md` section 8.
 
-## State of the checks (combat and effects built, the other ten systems still stubs)
+## State of the checks (combat, effects, world and render built; the other eight systems still stubs)
 
 | Check | Result |
 | --- | --- |
 | `npx tsc --noEmit` | passes |
-| `npx vitest run` | 372 of 372 pass |
+| `npx vitest run` | 541 of 541 pass |
 | `npm run build` | passes |
 | `node tools/smoke.mjs --mode dist` | 48 of 48 checks |
-| `node tools/campaign.mjs --mode dist --god 1` | bot reaches victory |
+| `node tools/smoke.mjs --mode dist --embed sandbox` | 17 of 17 checks |
+| `node tools/campaign.mjs --mode dist --god 1` | bot reaches victory (10 waves, 510 simulated seconds, no errors) |
 
 Each system's report (contract requests, judgement calls, integration notes, open issues) is saved as
 `build/<system>.report.json` and feeds the integration phase.
@@ -36,8 +37,8 @@ cannot finish cleanly in one session is split into smaller parts first.
 | Push | Work | State |
 | --- | --- | --- |
 | 0 | foundation, combat, fx | done |
-| 1 | world + render | being finished: the first run (Nov 21) hit the usage limit with both builds in their final checks; the partial work was committed and the second run (Nov 28) completes them |
-| 2 | player + enemies-core (manager, skitter, tick, riveter) | |
+| 1 | world + render | done (took two runs: the first, on Nov 21, hit the usage limit with both builds in their final checks; the second, on Nov 28, audited and finished them) |
+| 2 | player + enemies-core (manager, skitter, tick, riveter) | next |
 | 3 | weapons + enemies-elite (wasp, lancer, bulwark) | |
 | 4 | director + boss (conductor) | |
 | 5 | ui + audio | |
@@ -78,6 +79,9 @@ two and a half hours when the push began, and both builds were cut off 75 minute
 
 ### Notes for the later pushes
 
+- **Known flaky tests**: the heap-allocation tests (`src/physics/collision.test.ts`, `src/render/alloc.test.ts`)
+  measure the garbage collector and have each failed once on a cold or busy machine and passed on the rerun.
+  Rerun before treating one as a real failure; push 7 should make them robust.
 - **Integration (push 6)**: read every `build/<system>.report.json` first. The contract requests, judgement
   calls and integration notes in them are the work list (for example: `DamageNumberOptions` has no armour flag;
   combat's glow gains and the fx looks were tuned against a stand-in for the real post chain and must be

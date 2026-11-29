@@ -121,15 +121,17 @@ export class LightRig {
   /** World size of one shadow texel (the snap reads it from here). */
   texelSize = 0.5;
   /**
-   * Nine invisible casters (mesh / instanced mesh / instanced mesh with instance colours, each front,
-   * double and back sided). While shown they make the shadow pass compile the depth-program variants
-   * plain casters use, so the first instanced or double-sided enemy that walks into the sun does not
-   * compile one mid-fight. (Casters with an alpha-tested or displaced material get a depth program of
-   * their own from three.js the first time they are inside the shadow box; nothing generic can prime it.)
+   * Eighteen invisible casters: mesh / instanced mesh / instanced mesh with instance colours, each
+   * front, double and back sided, each with and without a colour map. While shown they make the shadow
+   * pass compile the depth-program variants ordinary casters use, so the first enemy that walks into
+   * the sun does not compile one mid-fight. (Casters with an alpha-tested or displaced material, morph
+   * targets or a second uv set get a depth program of their own from three.js the first time they are
+   * inside the shadow box; nothing generic can prime those.)
    */
   private readonly primer = new THREE.Group();
   private readonly primerGeometry = new THREE.BufferGeometry();
   private readonly primerMaterials: THREE.Material[] = [];
+  private readonly primerTexture = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
   private primerFrames = 0;
 
   constructor(worldRoot: THREE.Object3D, viewRoot: THREE.Object3D) {
@@ -145,25 +147,34 @@ export class LightRig {
     this.hemi.name = 'hemisphere';
     worldRoot.add(sun, sun.target, this.hemi);
 
-    // A degenerate speck: it rasterises nothing, but drawing it builds the depth programs.
+    // A degenerate speck: it rasterises nothing, but drawing it builds the depth programs. It carries
+    // normals and uvs like every real mesh (the attributes a geometry has are part of the program key).
     this.primerGeometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(9), 3));
+    this.primerGeometry.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(9), 3));
+    this.primerGeometry.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(6), 2));
     this.primerGeometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1);
+    this.primerTexture.needsUpdate = true;
     cam.layers.enable(PRIMER_LAYER);
     const white = new THREE.Color(1, 1, 1);
     for (const side of [THREE.FrontSide, THREE.DoubleSide, THREE.BackSide]) {
-      const material = makeRawMaterial('render.shadowPrimer', PRIMER_VERTEX, PRIMER_FRAGMENT, {});
-      material.side = side;
-      this.primerMaterials.push(material);
-      const mesh = new THREE.Mesh(this.primerGeometry, material);
-      const instanced = new THREE.InstancedMesh(this.primerGeometry, material, 1);
-      // Per-instance colours are part of the vertex stage, hence a variant of their own.
-      const tinted = new THREE.InstancedMesh(this.primerGeometry, material, 1);
-      tinted.setColorAt(0, white);
-      for (const caster of [mesh, instanced, tinted]) {
-        caster.castShadow = true;
-        caster.frustumCulled = false;
-        caster.layers.set(PRIMER_LAYER);
-        this.primer.add(caster);
+      for (const mapped of [false, true]) {
+        const material = makeRawMaterial('render.shadowPrimer', PRIMER_VERTEX, PRIMER_FRAGMENT, {});
+        material.side = side;
+        // The shadow pass hands the caster's colour map to its depth material: with / without a map
+        // are two programs.
+        if (mapped) (material as unknown as { map: THREE.Texture }).map = this.primerTexture;
+        this.primerMaterials.push(material);
+        const mesh = new THREE.Mesh(this.primerGeometry, material);
+        const instanced = new THREE.InstancedMesh(this.primerGeometry, material, 1);
+        // Per-instance colours are part of the vertex stage, hence a variant of their own.
+        const tinted = new THREE.InstancedMesh(this.primerGeometry, material, 1);
+        tinted.setColorAt(0, white);
+        for (const caster of [mesh, instanced, tinted]) {
+          caster.castShadow = true;
+          caster.frustumCulled = false;
+          caster.layers.set(PRIMER_LAYER);
+          this.primer.add(caster);
+        }
       }
     }
     this.primer.name = 'shadowPrimer';
@@ -328,6 +339,7 @@ export class LightRig {
       if (instanced.isInstancedMesh) instanced.dispose();
     }
     this.primerGeometry.dispose();
+    this.primerTexture.dispose();
     for (const material of this.primerMaterials) material.dispose();
   }
 

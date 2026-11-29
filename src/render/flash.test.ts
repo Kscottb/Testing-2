@@ -10,6 +10,7 @@ import {
   POST_DEFAULTS,
   SCREEN_FLASH_MAX_REDUCED,
   applyScreenFlash,
+  IMPULSE_DECAY,
   decayImpulse,
   decayPost,
   flickerEnvelope,
@@ -179,6 +180,21 @@ describe('post impulses', () => {
     expect(decayImpulse(Number.NaN, 0.016, 1, 1)).toBe(0);
     expect(decayImpulse(-3, 0.016, 1, 1)).toBe(0);
     expect(decayImpulse(9, 0, 1, 1)).toBe(1);
+  });
+
+  it('decayPost is decayImpulse per impulse, for every value and step (also bad ones)', () => {
+    const values = [0, 0.004, 0.3, 1, 7, -2, Number.NaN];
+    const steps = [0, 1 / 240, 1 / 60, 0.1, -1, Number.NaN];
+    for (const value of values) {
+      for (const dt of steps) {
+        const post = { ...POST_DEFAULTS, damageFlash: value, shieldFlash: value, flash: value, chromaticBoost: value };
+        decayPost(post, dt);
+        expect(post.damageFlash).toBe(decayImpulse(value, dt, IMPULSE_DECAY.damageFlash[0], IMPULSE_DECAY.damageFlash[1]));
+        expect(post.shieldFlash).toBe(decayImpulse(value, dt, IMPULSE_DECAY.shieldFlash[0], IMPULSE_DECAY.shieldFlash[1]));
+        expect(post.flash).toBe(decayImpulse(value, dt, IMPULSE_DECAY.flash[0], IMPULSE_DECAY.flash[1]));
+        expect(post.chromaticBoost).toBe(decayImpulse(value, dt, IMPULSE_DECAY.chromaticBoost[0], IMPULSE_DECAY.chromaticBoost[1]));
+      }
+    }
   });
 
   it('decays the four impulses and leaves the levels alone', () => {

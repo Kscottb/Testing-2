@@ -238,8 +238,9 @@ export function decayPost(post: PostFxParams, dt: number): void {
   let v = post.damageFlash;
   if (!(v > 0)) v = 0;
   else {
+    const rate = (IMPULSE_DECAY.damageFlash[0] + IMPULSE_DECAY.damageFlash[1] * v) * step;
     if (v > 1) v = 1;
-    v -= (IMPULSE_DECAY.damageFlash[0] + IMPULSE_DECAY.damageFlash[1] * v) * step;
+    v -= rate;
     if (!(v > 0)) v = 0;
   }
   post.damageFlash = v;
@@ -247,8 +248,9 @@ export function decayPost(post: PostFxParams, dt: number): void {
   v = post.shieldFlash;
   if (!(v > 0)) v = 0;
   else {
+    const rate = (IMPULSE_DECAY.shieldFlash[0] + IMPULSE_DECAY.shieldFlash[1] * v) * step;
     if (v > 1) v = 1;
-    v -= (IMPULSE_DECAY.shieldFlash[0] + IMPULSE_DECAY.shieldFlash[1] * v) * step;
+    v -= rate;
     if (!(v > 0)) v = 0;
   }
   post.shieldFlash = v;
@@ -256,8 +258,9 @@ export function decayPost(post: PostFxParams, dt: number): void {
   v = post.flash;
   if (!(v > 0)) v = 0;
   else {
+    const rate = (IMPULSE_DECAY.flash[0] + IMPULSE_DECAY.flash[1] * v) * step;
     if (v > 1) v = 1;
-    v -= (IMPULSE_DECAY.flash[0] + IMPULSE_DECAY.flash[1] * v) * step;
+    v -= rate;
     if (!(v > 0)) v = 0;
   }
   post.flash = v;
@@ -265,8 +268,9 @@ export function decayPost(post: PostFxParams, dt: number): void {
   v = post.chromaticBoost;
   if (!(v > 0)) v = 0;
   else {
+    const rate = (IMPULSE_DECAY.chromaticBoost[0] + IMPULSE_DECAY.chromaticBoost[1] * v) * step;
     if (v > 1) v = 1;
-    v -= (IMPULSE_DECAY.chromaticBoost[0] + IMPULSE_DECAY.chromaticBoost[1] * v) * step;
+    v -= rate;
     if (!(v > 0)) v = 0;
   }
   post.chromaticBoost = v;

@@ -13,7 +13,9 @@ import {
   CHUNK_OUTER,
   FACE,
   GATE_HALF_THICKNESS,
+  GATE_HEAD_TOP,
   GATE_HEIGHT,
+  GATE_PILLAR,
   MAP,
   PARAPET_HEIGHT,
   WALL_HEIGHT,
@@ -43,7 +45,7 @@ function wallBand(b: LevelBuilder, band: { x0: number; x1: number; mid: number }
   const { x0, x1, mid } = band;
   const zMin = MAP.minZ + 1;
   const zMax = MAP.maxZ - 1;
-  const PILLAR = 1.2;
+  const PILLAR = GATE_PILLAR;
   const segment = (za: number, zb: number): void => {
     b.box(x0, 0, za, x1, WALL_HEIGHT, zb, 'hull', { mini: 'wall', top: 'hullDark' });
     // Orange waistband and a dark plinth: flush trim on the solid wall.
@@ -64,8 +66,8 @@ function wallBand(b: LevelBuilder, band: { x0: number; x1: number; mid: number }
     cursor = door.z1 + PILLAR;
     const main = door.kind === 'main';
     // Portal: two frame pillars standing proud of the wall and a header across them. The header of the
-    // east band stays below the victory camera ring (8.8 m - 1.5 m).
-    const headTop = main ? 6.8 : 6.4;
+    // east band (and the beacons on it) stays below the victory camera ring (8.8 m - 1.5 m).
+    const headTop = GATE_HEAD_TOP[door.kind];
     b.box(x0 - 0.35, GATE_HEIGHT, door.z0 - PILLAR, x1 + 0.35, headTop, door.z1 + PILLAR, 'hullDark', { top: 'hull', mini: 'wall' });
     for (const zs of [door.z0 - PILLAR, door.z1]) {
       b.box(x0 - 0.35, 0, zs, x1 + 0.35, GATE_HEIGHT, zs + PILLAR, 'hullDark', { mini: 'wall' });

@@ -8,7 +8,7 @@ import { COL, ZONE_IDS } from '../core/constants';
 import { ALLOC_LIMIT_BYTES, WARM_UP_CALLS, boxOneNumberPerCall, bytesPerCall } from '../physics/heapmeter';
 import { solvePadArc } from './arcs';
 import { KILL_Y } from './defs';
-import { FALL_DAMAGE, GATE_ANIM_SECONDS, HAZARD_TICK, PAD_REARM_SECONDS, SLAG_SPEED_MUL } from './logic';
+import { FALL_DAMAGE, GATE_ANIM_SECONDS, HAZARD_SOUND_RANGE, HAZARD_TICK, PAD_REARM_SECONDS, SLAG_SPEED_MUL } from './logic';
 import { createWorldHarness } from './testkit';
 import { SLAG_DPS, STEAM_DPS } from './zone-refinery';
 
@@ -323,6 +323,10 @@ describe('hazards', () => {
     h.fx.length = 0;
     h.step(1);
     expect(h.fx.filter((f) => f.id === 'steamVent').length).toBeGreaterThanOrEqual(15);
+    // The plume fills the grate: several nozzles per stream tick, every one inside the scalding footprint.
+    const plume = h.fx.filter((f) => f.id === 'steamVent' && Math.abs(f.x - cx) <= 1 && Math.abs(f.z - cz) <= 1);
+    expect(plume.length).toBeGreaterThanOrEqual(45);
+    expect(new Set(plume.map((f) => f.x)).size).toBeGreaterThan(20);
     const ticks = h.damage.filter((d) => d.target === h.player.targetId);
     expect(ticks.length).toBeGreaterThanOrEqual(3);
     expect(ticks[0]!.amount).toBe(STEAM_DPS * HAZARD_TICK);
@@ -337,6 +341,63 @@ describe('hazards', () => {
     expect(vent.active).toBe(true);
     logic.reset();
     expect(vent.active).toBe(false);
+  });
+
+  it('draws the discharge of a live arc gap as bolts from post to post inside its damage volume', () => {
+    const h = createWorldHarness();
+    const index = h.logic.hazards.findIndex((z) => z.kind === 'arc');
+    const arc = h.logic.hazards[index]!;
+    const state = h.logic.hazardStates[index]!;
+    const a = arc.aabb;
+    const cz = (a.minZ + a.maxZ) / 2;
+    const mine = (): typeof h.bolts => h.bolts.filter((b) => Math.abs(b.from.z - cz) < 1.5 && Math.abs(b.to.z - cz) < 1.5);
+    h.player.position.set(a.minX - 6, a.minY + 0.05, cz);
+    // Idle, then the warning: sparks at the posts, no discharge yet.
+    h.step(state.desc.offSeconds - 0.2);
+    expect(arc.active).toBe(false);
+    expect(state.warning).toBe(true);
+    expect(mine()).toEqual([]);
+    h.step(0.2 + state.desc.onSeconds - 0.1);
+    expect(arc.active).toBe(true);
+    const bolts = mine();
+    expect(bolts.length).toBeGreaterThanOrEqual(6);
+    for (const bolt of bolts) {
+      // From the inner face of one post to the other, anywhere over the height that hurts.
+      expect(bolt.from.x).toBe(a.minX);
+      expect(bolt.to.x).toBe(a.maxX);
+      for (const end of [bolt.from, bolt.to]) {
+        expect(end.y).toBeGreaterThan(a.minY);
+        expect(end.y).toBeLessThan(a.maxY);
+        expect(end.z).toBeGreaterThan(a.minZ);
+        expect(end.z).toBeLessThan(a.maxZ);
+      }
+      // No pooled light (fx owns six of them for the fight) and short enough to flicker.
+      expect(bolt.light).toBe(false);
+      expect(bolt.seconds).toBeLessThanOrEqual(0.15);
+    }
+    expect(h.sounds.filter((s) => s.id === 'hazardZap' && s.z === cz).length).toBe(1);
+    // Off again: the discharge stops with the damage.
+    h.step(0.3);
+    expect(arc.active).toBe(false);
+    const count = mine().length;
+    h.step(1);
+    expect(mine().length).toBe(count);
+  });
+
+  it('plays hazard one-shots only within earshot of the listener', () => {
+    const h = createWorldHarness();
+    // At the player start every vent and arc gap is further away than the cut-off.
+    for (const state of h.logic.hazardStates) {
+      if (state.desc.kind === 'slag') continue;
+      expect(Math.hypot(state.desc.fx.x - h.player.position.x, state.desc.fx.z - h.player.position.z)).toBeGreaterThan(HAZARD_SOUND_RANGE);
+    }
+    h.step(14);
+    expect(h.sounds.filter((s) => s.id === 'steamVent' || s.id === 'hazardZap')).toEqual([]);
+    expect(h.logic.hazards.some((z) => z.kind !== 'slag' && z.active)).toBe(true);
+    // Next to the vents they are heard again.
+    h.player.position.set(-1, 0, -9);
+    h.step(14);
+    expect(h.sounds.filter((s) => s.id === 'steamVent').length).toBeGreaterThanOrEqual(2);
   });
 
   it('keeps the menu quiet: hazards cycle and puff, but play no one-shots and deal no damage', () => {
@@ -439,6 +500,28 @@ describe('closed gates and falling off', () => {
   });
 });
 
+describe('fall-out respawn point', () => {
+  it('never remembers a jump pad as safe ground', () => {
+    const h = createWorldHarness();
+    h.player.position.set(-40, 0, 6);
+    h.step(0.1);
+    const pad = h.logic.jumpPads[0]!;
+    // Standing on the pad (it launches) and on its rim: neither becomes the respawn point.
+    h.player.position.copy(pad.position);
+    h.player.grounded = true;
+    h.step(1 / 60);
+    expect(h.player.launches.length).toBe(1);
+    h.player.grounded = true;
+    h.player.position.set(pad.position.x + pad.radius + 0.3, pad.position.y, pad.position.z);
+    h.step(0.1);
+    h.player.grounded = false;
+    h.player.position.set(0, KILL_Y - 1, 0);
+    h.step(1 / 60);
+    expect(h.player.teleports.length).toBe(1);
+    expect(h.player.teleports[0]!.distanceTo(new THREE.Vector3(-40, 0, 6))).toBeLessThan(1e-6);
+  });
+});
+
 describe('ambient loops and beacons', () => {
   it('acquires its loops lazily in update, only once audio is unlocked', () => {
     const h = createWorldHarness();
@@ -518,7 +601,7 @@ describe('robustness', () => {
     const h = createWorldHarness();
     // The recording stand-ins allocate by design: silence them.
     const quiet = (): void => {};
-    Object.assign(h.ctx.fx, { spawn: quiet });
+    Object.assign(h.ctx.fx, { spawn: quiet, lightningBolt: quiet });
     Object.assign(h.ctx.audio, { play: quiet, playAt: quiet });
     Object.assign(h.ctx.combat, { applyDamage: quiet });
     h.player.launch = quiet;

@@ -102,11 +102,44 @@ describe('ResolutionGovernor', () => {
   it('ignores hitches of 0.1 s and longer, and dt 0', () => {
     const gov = new ResolutionGovernor();
     feed(gov, 60, 3);
+    // Hitches, also a few in a row, between stretches of healthy frames.
     for (let i = 0; i < 200; i++) {
-      expect(gov.update(0.1, true)).toBe(false);
+      for (let h = 0; h < GOVERNOR.SUSTAINED_HITCH_FRAMES - 1; h++) expect(gov.update(0.1, true)).toBe(false);
       expect(gov.update(0, true)).toBe(false);
       expect(gov.update(Number.NaN, true)).toBe(false);
+      expect(feed(gov, 60, 0.3)).toEqual([]);
     }
+    expect(gov.scale).toBe(1);
+  });
+
+  it('takes an unbroken run of 0.1 s frames for what it is: a machine below 10 fps', () => {
+    const gov = new ResolutionGovernor();
+    // Core clamps realDt to 0.1 s: this is all the governor ever sees of a machine at 3 fps.
+    const changes = feed(gov, 10, 12);
+    expect(changes.length).toBe(5);
+    let prevScale = 1;
+    let prevTime = -Infinity;
+    for (const [time, scale] of changes) {
+      expect(prevScale - scale).toBeCloseTo(0.1, 6);
+      expect(time - prevTime).toBeGreaterThanOrEqual(1 - 1e-6);
+      prevScale = scale;
+      prevTime = time;
+    }
+    expect(gov.scale).toBe(GOVERNOR.MIN_SCALE);
+    // Nothing happens before the settling time and the run of slow frames are over.
+    expect((changes[0] as [number, number])[0]).toBeGreaterThan(GOVERNOR.SETTLE_SECONDS + 1);
+  });
+
+  it('starts counting a run of slow frames afresh after a disturbance', () => {
+    const gov = new ResolutionGovernor();
+    feed(gov, 60, 3);
+    for (let i = 0; i < GOVERNOR.SUSTAINED_HITCH_FRAMES - 1; i++) gov.update(0.1, true);
+    gov.disturb();
+    // The settling time swallows the slow frames of a mode change (compiles, uploads) ...
+    expect(feed(gov, 10, GOVERNOR.SETTLE_SECONDS - 0.05)).toEqual([]);
+    // ... and the few that follow are hitches again, not a frame rate.
+    for (let i = 0; i < GOVERNOR.SUSTAINED_HITCH_FRAMES - 1; i++) expect(gov.update(0.1, true)).toBe(false);
+    expect(feed(gov, 60, 5)).toEqual([]);
     expect(gov.scale).toBe(1);
   });
 

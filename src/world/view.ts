@@ -5,7 +5,7 @@
  */
 import * as THREE from 'three';
 import { PALETTE } from '../core/palette';
-import { GATE_HEIGHT } from './defs';
+import { BAND_EAST, BAND_WEST, GATE_BEACON_HEIGHT, GATE_HEAD_TOP, GATE_HEIGHT, GATE_PILLAR } from './defs';
 import type { LevelData } from './defs';
 import type { GateState, HazardState, PadState, WorldLogic } from './logic';
 import { createWorldMaterials } from './materials';
@@ -41,7 +41,7 @@ export interface WorldView {
 }
 
 const FRAME_INTENSITY = 3.4;
-const PILLAR = 1.2;
+const PILLAR = GATE_PILLAR;
 
 export function createWorldView(level: LevelData, logic: WorldLogic): WorldView {
   const textures: WorldTextures = createWorldTextures(PALETTE.hazardStripe);
@@ -87,7 +87,7 @@ export function createWorldView(level: LevelData, logic: WorldLogic): WorldView 
     // each sill and two beacons on the header. White in the buffer; the material tint is the state.
     const glow = new GlowBuffer();
     const white = 0xffffff;
-    const band = state.desc.x < 0 ? { x0: -27, x1: -23 } : { x0: 27, x1: 31 };
+    const band = state.desc.x < 0 ? BAND_WEST : BAND_EAST;
     const fx0 = band.x0 - 0.35;
     const fx1 = band.x1 + 0.35;
     for (const z of [a.minZ - PILLAR * 0.5, a.maxZ + PILLAR * 0.5]) {
@@ -103,9 +103,9 @@ export function createWorldView(level: LevelData, logic: WorldLogic): WorldView 
     glow.box(fx1 - 0.26, GATE_HEIGHT - 0.035, a.minZ, fx1 - 0.1, GATE_HEIGHT, a.maxZ, white, 1, 'steady', 0);
     glow.box(a.minX - 0.14, 0, a.minZ, a.minX - 0.04, 0.03, a.maxZ, white, 0.9, 'steady', 0);
     glow.box(a.maxX + 0.04, 0, a.minZ, a.maxX + 0.14, 0.03, a.maxZ, white, 0.9, 'steady', 0);
-    const headTop = state.desc.kind === 'main' ? 6.8 : 6.4;
+    const headTop = GATE_HEAD_TOP[state.desc.kind];
     for (const z of [a.minZ - PILLAR * 0.5, a.maxZ + PILLAR * 0.5]) {
-      glow.box(state.desc.x - 0.22, headTop, z - 0.22, state.desc.x + 0.22, headTop + 0.3, z + 0.22, white, 1.8, 'blink', 0);
+      glow.box(state.desc.x - 0.22, headTop, z - 0.22, state.desc.x + 0.22, headTop + GATE_BEACON_HEIGHT, z + 0.22, white, 1.8, 'blink', 0);
     }
     addGlow(glow, mats.frame, `world-gate-frame-${state.info.id}`);
     return { state, field, fieldMaterial: mats.field, frameMaterial: mats.frame };

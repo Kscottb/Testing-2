@@ -312,8 +312,9 @@ export function buildRefinery(b: LevelBuilder): void {
     [14, 1, 7.5],
     [16, 31, 7],
     [19, -22, 6.5],
-    [2.5, 0, 8.5],
-    [2.5, -36, 8],
+    // Over the bridges, not over the open channel: the arrival ring needs a floor under the hover point.
+    [2.5, -23, 7.5],
+    [2.5, 23, 7.5],
   ] as const) {
     b.spawn('air', x, z, y);
   }

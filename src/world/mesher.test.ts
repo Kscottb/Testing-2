@@ -4,6 +4,8 @@
  */
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
+import { buildCinematicPath, sampleCinematicPath } from './cinematic';
+import { ARENA, BOSS_VOLUME } from './defs';
 import type { MatKey } from './defs';
 import { buildLevel } from './layout';
 import type { WorldMaterials } from './materials';
@@ -153,6 +155,109 @@ describe('world meshes', () => {
     expect(casters.length).toBeGreaterThan(5);
     for (const mesh of meshes) {
       if (mesh.name.includes('-paint') || mesh.name.includes('lights') || mesh.name.includes('slag')) expect(mesh.castShadow).toBe(false);
+    }
+  });
+});
+
+/**
+ * The clearances the contract promises (victory orbit, boss volume, menu camera tube) checked against
+ * every TRIANGLE the mesher emits — also set dressing that has no collision box and that nobody
+ * remembered to register as dressing.
+ */
+describe('clearances at triangle level', () => {
+  const level = buildLevel();
+  const { root } = buildWorldMeshes(level, fakeMaterials());
+  interface Tri {
+    a: THREE.Vector3;
+    b: THREE.Vector3;
+    c: THREE.Vector3;
+    box: THREE.Box3;
+    name: string;
+  }
+  const tris: Tri[] = [];
+  const matrix = new THREE.Matrix4();
+  for (const mesh of root.children as THREE.Mesh[]) {
+    const position = mesh.geometry.getAttribute('position');
+    const index = mesh.geometry.getIndex();
+    const count = index ? index.count : position.count;
+    const instanced = mesh as THREE.InstancedMesh;
+    const instances = instanced.isInstancedMesh ? instanced.count : 1;
+    for (let k = 0; k < instances; k++) {
+      if (instanced.isInstancedMesh) instanced.getMatrixAt(k, matrix);
+      else matrix.identity();
+      for (let i = 0; i < count; i += 3) {
+        const at = (n: number): THREE.Vector3 => new THREE.Vector3().fromBufferAttribute(position, index ? index.getX(n) : n).applyMatrix4(matrix);
+        const a = at(i);
+        const b = at(i + 1);
+        const c = at(i + 2);
+        tris.push({ a, b, c, box: new THREE.Box3().setFromPoints([a, b, c]), name: mesh.name });
+      }
+    }
+  }
+  const triangle = new THREE.Triangle();
+  const closest = new THREE.Vector3();
+  /** Distance from `p` to the nearest triangle, ignoring everything further than `limit`. */
+  const nearest = (p: THREE.Vector3, limit: number): { distance: number; name: string } => {
+    let distance = Infinity;
+    let name = '';
+    for (const t of tris) {
+      if (t.box.distanceToPoint(p) >= Math.min(distance, limit)) continue;
+      triangle.set(t.a, t.b, t.c);
+      const d = triangle.closestPointToPoint(p, closest).distanceTo(p);
+      if (d < distance) {
+        distance = d;
+        name = t.name;
+      }
+    }
+    return { distance, name };
+  };
+
+  it('sees the whole rig', () => {
+    expect(tris.length).toBeGreaterThan(20000);
+  });
+
+  it('keeps every triangle at least 1.5 m away from the victory orbit ring', () => {
+    const radius = ARENA.radius * 1.25;
+    const p = new THREE.Vector3();
+    for (let k = 0; k < 720; k++) {
+      const angle = (k / 720) * Math.PI * 2;
+      p.set(ARENA.x + Math.cos(angle) * radius, ARENA.hoverHeight * 0.8, ARENA.z + Math.sin(angle) * radius);
+      const hit = nearest(p, 1.5);
+      expect(hit.distance, `${hit.name} near the ring at (${p.x.toFixed(1)}, ${p.z.toFixed(1)})`).toBeGreaterThanOrEqual(1.5);
+    }
+  });
+
+  it('keeps every triangle at least 1 m away from the menu camera curve', () => {
+    let samples = 0;
+    sampleCinematicPath(buildCinematicPath(), 0.25, (p, shot) => {
+      samples++;
+      const hit = nearest(p, 1);
+      expect(hit.distance, `${hit.name} in shot ${shot} at (${p.x.toFixed(1)}, ${p.y.toFixed(1)}, ${p.z.toFixed(1)})`).toBeGreaterThanOrEqual(1);
+    });
+    expect(samples).toBeGreaterThan(400);
+  });
+
+  it('draws nothing inside the boss cylinder', () => {
+    const { radius, fromY, toY } = BOSS_VOLUME;
+    const region = new THREE.Box3(new THREE.Vector3(ARENA.x - radius, fromY, ARENA.z - radius), new THREE.Vector3(ARENA.x + radius, toY, ARENA.z + radius));
+    const inside = (p: THREE.Vector3): boolean => p.y > fromY + 1e-3 && p.y < toY - 1e-3 && Math.hypot(p.x - ARENA.x, p.z - ARENA.z) < radius - 1e-3;
+    const p = new THREE.Vector3();
+    // The scan does see the arena: the cradle stands right under the cylinder.
+    const under = new THREE.Box3(new THREE.Vector3(region.min.x, 0.5, region.min.z), new THREE.Vector3(region.max.x, fromY, region.max.z));
+    expect(tris.filter((t) => t.box.intersectsBox(under)).length).toBeGreaterThan(100);
+    for (const t of tris) {
+      if (!t.box.intersectsBox(region)) continue;
+      // Sample the triangle's surface densely enough that nothing crosses the cylinder unseen.
+      const size = Math.max(t.a.distanceTo(t.b), t.b.distanceTo(t.c), t.c.distanceTo(t.a));
+      const steps = Math.max(1, Math.ceil(size / 0.4));
+      for (let i = 0; i <= steps; i++) {
+        for (let j = 0; j <= steps - i; j++) {
+          const u = i / steps;
+          const v = j / steps;
+          p.set(0, 0, 0).addScaledVector(t.a, 1 - u - v).addScaledVector(t.b, u).addScaledVector(t.c, v);
+          expect(inside(p), `${t.name} at (${p.x.toFixed(1)}, ${p.y.toFixed(1)}, ${p.z.toFixed(1)})`).toBe(false);
+        }
+      }
     }
   });
 });

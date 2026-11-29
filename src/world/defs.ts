@@ -16,6 +16,10 @@ export const BAND_WEST = { x0: -27, x1: -23, mid: -25 } as const;
 export const BAND_EAST = { x0: 27, x1: 31, mid: 29 } as const;
 export const WALL_HEIGHT = 6;
 export const GATE_HEIGHT = 5;
+/** Top of a gate portal's header, width of its frame pillars and height of the beacons on the header. */
+export const GATE_HEAD_TOP = { main: 6.8, side: 6.4 } as const;
+export const GATE_PILLAR = 1.2;
+export const GATE_BEACON_HEIGHT = 0.3;
 /** Half thickness of a gate's blocking slab: 1.2 m covers the two nav cell columns next to the boundary. */
 export const GATE_HALF_THICKNESS = 0.6;
 export const PARAPET_HEIGHT = 2.5;

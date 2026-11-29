@@ -17,6 +17,12 @@ export const GOVERNOR = {
   WINDOW_SECONDS: 1,
   /** Frames at least this long are hitches, not a frame rate. */
   HITCH_SECONDS: 0.1,
+  /**
+   * ... unless they come in an unbroken row of this many: a single long frame is a compile, a collection
+   * or a tab switch, a run of them is a machine that cannot hold 10 fps — the one that needs the governor
+   * most (core clamps realDt to 0.1 s, so without this rule it would never be measured at all).
+   */
+  SUSTAINED_HITCH_FRAMES: 5,
   /** Nothing is measured for this long after a mode change, a resize or a preset change. */
   SETTLE_SECONDS: 2,
   /** After a scale proved too expensive it is not tried again for this long (doubles up to the maximum). */
@@ -42,12 +48,15 @@ export class ResolutionGovernor {
   private retry: number = GOVERNOR.RETRY_SECONDS;
   /** Seconds without a step down (a long calm run forgives the back-off). */
   private calm = 0;
+  /** Length of the current unbroken run of hitch frames. */
+  private hitches = 0;
 
-  /** A mode change, resize or preset change happened: measure nothing for SETTLE_SECONDS. */
+  /** A mode change, resize, preset change or a hidden page: measure nothing for SETTLE_SECONDS. */
   disturb(): void {
     this.settle = GOVERNOR.SETTLE_SECONDS;
     this.time = 0;
     this.frames = 0;
+    this.hitches = 0;
   }
 
   /** Back to full resolution with a clean history (the governor was switched off). */
@@ -60,6 +69,7 @@ export class ResolutionGovernor {
     this.blockedLeft = 0;
     this.retry = GOVERNOR.RETRY_SECONDS;
     this.calm = 0;
+    this.hitches = 0;
   }
 
   /**
@@ -78,7 +88,12 @@ export class ResolutionGovernor {
       this.settle = Math.max(0, this.settle - realDt);
       return false;
     }
-    if (realDt >= GOVERNOR.HITCH_SECONDS) return false;
+    if (realDt >= GOVERNOR.HITCH_SECONDS) {
+      // A hitch says nothing about the frame rate; a sustained run of them is the frame rate.
+      if (++this.hitches < GOVERNOR.SUSTAINED_HITCH_FRAMES) return false;
+    } else {
+      this.hitches = 0;
+    }
     this.time += realDt;
     this.frames++;
     this.calm += realDt;

@@ -49,7 +49,7 @@ import { drawingPixelRatio, readDeviceInfo, resolveAutoQuality } from './quality
 import type { DeviceInfo } from './quality';
 import { Sky } from './sky';
 import { TimeOfDayBlend } from './timeOfDay';
-import { uploadTextures } from './warm';
+import { carriesSceneLights, uploadTextures } from './warm';
 
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };
 
@@ -422,6 +422,8 @@ export function createRenderSystem(ctx: GameContext): RenderSystem {
 
       // Dynamic resolution: the governor owns one number; the targets keep their size.
       const governed = !ctx.testMode && ctx.settings.data.dynamicResolution;
+      // Frames a browser still hands out to a hidden page are throttled: they are no frame rate.
+      if (governed && typeof document !== 'undefined' && document.visibilityState === 'hidden') governor.disturb();
       if (governor.update(dt, governed) && post) post.setScale(governor.scale);
 
       updateCinematic(dt, mode);
@@ -613,9 +615,13 @@ export function createRenderSystem(ctx: GameContext): RenderSystem {
       try {
         if (!renderer || contextLost || !object) return;
         const view = layer === 'view';
+        const scene = view ? ctx.viewScene : ctx.scene;
         // compile() also visits hidden and detached objects and uses the lights, fog and environment
-        // of the scene the object will live in.
-        renderer.compile(object, view ? ctx.viewCamera : ctx.camera, view ? ctx.viewScene : ctx.scene);
+        // of the scene the object will live in. It counts the lights of the scene AND those below the
+        // object: a root that is already attached and holds lights (fx and its pool) would be compiled
+        // for a light state that never exists, so such an object is warmed as part of its scene.
+        const subject = carriesSceneLights(object, scene) ? scene : object;
+        renderer.compile(subject, view ? ctx.viewCamera : ctx.camera, scene);
         uploadTextures(renderer, object);
       } catch {
         // Warming is an optimisation: it must never fail a boot.

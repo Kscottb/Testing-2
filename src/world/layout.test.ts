@@ -13,7 +13,21 @@ import { sampleArc, solvePadArc } from './arcs';
 import { WORLD_BOUNDS, ZONE_BOUNDS } from './assemble';
 import { MINIMAP_ORDER } from './builder';
 import { buildCinematicPath, cinematicCurves, sampleCinematicPath } from './cinematic';
-import { ARENA, BOSS_VOLUME, CHANNEL_FLOOR, KILL_Y, MAP, MAP_COLS, MAP_ROWS, RAMP_STEP, TERRACE_HIGH, TERRACE_LOW, zoneOfX } from './defs';
+import {
+  ARENA,
+  BOSS_VOLUME,
+  CHANNEL_FLOOR,
+  GATE_BEACON_HEIGHT,
+  GATE_HEAD_TOP,
+  KILL_Y,
+  MAP,
+  MAP_COLS,
+  MAP_ROWS,
+  RAMP_STEP,
+  TERRACE_HIGH,
+  TERRACE_LOW,
+  zoneOfX,
+} from './defs';
 import type { LevelData } from './defs';
 import { MINIMAP_MAX } from './layout';
 import { buildTestLevel } from './testkit';
@@ -195,9 +209,12 @@ describe('spawn points and drop pads', () => {
       expect(zoneOfX(s.x), label).toBe(s.zone);
       expect(s.x).toBeGreaterThan(MAP.minX + 2);
       expect(s.x).toBeLessThan(MAP.maxX - 2);
-      // The arrival ring goes on the floor under the hover point: there must be one within reach.
-      const snap = new THREE.Vector3();
-      expect(nav.nearestWalkable(s, 4, snap), label).toBe(true);
+      // The arrival ring goes on the floor under the hover point: a real, walkable floor (not a roof, a
+      // tank top or the slag bed), and no hazard volume right below.
+      expect(nav.isWalkable(s.x, s.z), label).toBe(true);
+      expect(nav.heightAt(s.x, s.z, -99), label).toBe(floor);
+      expect(collision.groundHeight(s.x, s.z, 60, COL.ANY), `${label}: open sky`).toBe(floor);
+      for (const hazard of level.hazards) expect(footprintDistance(hazard.aabb, s.x, s.z), label).toBeGreaterThan(0);
     }
   });
 
@@ -643,9 +660,14 @@ describe('camera clearances', () => {
   });
 
   it('keeps the boss volume free of all geometry and the hover height inside the boss band', () => {
-    const def = ENEMIES.conductor;
-    expect(ARENA.hoverHeight).toBeGreaterThanOrEqual(def.hoverMin);
-    expect(ARENA.hoverHeight).toBeLessThanOrEqual(def.hoverMax);
+    // The design band of the anchor (9-13 m). Deliberately NOT read from the conductor's data row: its
+    // hoverMin / hoverMax are the bob range AROUND this anchor (WorldSystem.bossArena), tuned by the boss.
+    expect(ARENA.hoverHeight).toBeGreaterThanOrEqual(9);
+    expect(ARENA.hoverHeight).toBeLessThanOrEqual(13);
+    // The clear cylinder holds the whole machine at its anchor (10 m across, 10 m tall) with room to bob.
+    expect(ARENA.hoverHeight - BOSS_VOLUME.fromY).toBeGreaterThanOrEqual(6);
+    expect(BOSS_VOLUME.toY - ARENA.hoverHeight).toBeGreaterThanOrEqual(6);
+    expect(BOSS_VOLUME.radius).toBeGreaterThanOrEqual(12);
     const intersects = (box: Aabb): boolean => {
       if (box.maxY <= BOSS_VOLUME.fromY || box.minY >= BOSS_VOLUME.toY) return false;
       return footprintDistance(box, ARENA.x, ARENA.z) < BOSS_VOLUME.radius;
@@ -700,5 +722,8 @@ describe('camera clearances', () => {
     expect(blocked).toEqual([]);
     expect(nearestDressing).toBeGreaterThan(1.55);
     expect(nearestLight).toBeGreaterThan(1.5);
+    // The ring crosses the east wall band over its gate portals: the beacons on their headers (drawn by
+    // the view, flush on the header) stay below it too.
+    for (const kind of ['main', 'side'] as const) expect(y - (GATE_HEAD_TOP[kind] + GATE_BEACON_HEIGHT)).toBeGreaterThanOrEqual(1.5);
   });
 });

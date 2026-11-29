@@ -51,6 +51,13 @@ export interface FxCall {
   z: number;
 }
 
+export interface BoltCall {
+  from: THREE.Vector3;
+  to: THREE.Vector3;
+  light: boolean;
+  seconds: number;
+}
+
 export interface SoundCall {
   id: string;
   positional: boolean;
@@ -98,6 +105,7 @@ export interface WorldHarness extends BuiltLevel {
   player: FakePlayer;
   enemies: EnemyHandle[];
   fx: FxCall[];
+  bolts: BoltCall[];
   sounds: SoundCall[];
   damage: DamageCall[];
   loops: LoopRecord[];
@@ -117,6 +125,7 @@ export function createWorldHarness(): WorldHarness {
   const nav = createNavGrid();
   const state = { mode: 'playing' as GameMode, audioUnlocked: true };
   const fx: FxCall[] = [];
+  const bolts: BoltCall[] = [];
   const sounds: SoundCall[] = [];
   const damage: DamageCall[] = [];
   const loops: LoopRecord[] = [];
@@ -192,6 +201,14 @@ export function createWorldHarness(): WorldHarness {
       spawn(id: string, p: Vec3Like): void {
         fx.push({ id, x: p.x, y: p.y, z: p.z });
       },
+      lightningBolt(from: Vec3Like, to: Vec3Like, opts?: { light?: boolean; seconds?: number }): void {
+        bolts.push({
+          from: new THREE.Vector3(from.x, from.y, from.z),
+          to: new THREE.Vector3(to.x, to.y, to.z),
+          light: opts?.light ?? true,
+          seconds: opts?.seconds ?? 0.22,
+        });
+      },
     },
     audio: {
       get unlocked(): boolean {
@@ -243,6 +260,7 @@ export function createWorldHarness(): WorldHarness {
     player,
     enemies,
     fx,
+    bolts,
     sounds,
     damage,
     loops,

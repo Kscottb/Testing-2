@@ -8,6 +8,7 @@ import * as THREE from 'three';
 import { COL, FX_STREAM_INTERVAL, PLAYER, ZONE_IDS } from '../core/constants';
 import { clearDamageInfo, clearFxOptions, makeDamageInfo, makeFxOptions, makeSoundOptions } from '../core/make';
 import { approach, clamp, clamp01 } from '../core/math';
+import { PALETTE } from '../core/palette';
 import type {
   Aabb,
   CinematicShot,
@@ -52,6 +53,14 @@ export const BEACON_PERIOD = 2.4;
 const BEACON_RANGE = 30;
 /** Effects further than this from the camera are not spawned. */
 const FX_RANGE = 80;
+/** Hazard one-shots (vent blast, arc strike) further than this from the listener are not played. */
+export const HAZARD_SOUND_RANGE = 45;
+/** Puffs per stream tick of a blowing steam vent: the plume fills the grate, so it shows the damage volume. */
+const STEAM_NOZZLES = 3;
+/** Beyond this distance a vent emits a single puff per tick. */
+const STEAM_DETAIL_RANGE = 40;
+/** Stream ticks between two discharges of a live arc gap (0.15 s). */
+const ARC_BOLT_TICKS = 3;
 
 export interface GateState {
   readonly info: Mutable<GateInfo>;
@@ -152,6 +161,8 @@ export class WorldLogic {
   private readonly fxOpts = makeFxOptions();
   private readonly soundOpts = makeSoundOptions();
   private readonly loopOpts = { position: new THREE.Vector3(), volume: 0, fadeIn: 0.5, priority: 0 };
+  /** The discharge of an arc gap: a thin, short-lived bolt without a pooled light. */
+  private readonly boltOpts = { color: PALETTE.lightning as number, width: 0.1, branches: 1, seconds: 0.13, light: false };
   private readonly tmp = new THREE.Vector3();
   private readonly tmp2 = new THREE.Vector3();
 
@@ -419,8 +430,14 @@ export class WorldLogic {
       const active = t >= desc.offSeconds;
       state.warning = !active && t >= desc.offSeconds - HAZARD_WARN_SECONDS;
       if (active && !state.info.active && !quiet && this.cycleTime > 0) {
-        const p = this.tmp.set(desc.fx.x, desc.fx.y, desc.fx.z);
-        this.ctx.audio.playAt(desc.kind === 'steam' ? 'steamVent' : 'hazardZap', p, this.sound(desc.kind === 'steam' ? 0.8 : 0.9, 1));
+        // Only within earshot: six hazards cycle all over the rig and none of them should cost a voice 80 m away.
+        const ear = this.ctx.camera.position;
+        const dx = desc.fx.x - ear.x;
+        const dz = desc.fx.z - ear.z;
+        if (dx * dx + dz * dz <= HAZARD_SOUND_RANGE * HAZARD_SOUND_RANGE) {
+          const p = this.tmp.set(desc.fx.x, desc.fx.y, desc.fx.z);
+          this.ctx.audio.playAt(desc.kind === 'steam' ? 'steamVent' : 'hazardZap', p, this.sound(desc.kind === 'steam' ? 0.8 : 0.9, 1));
+        }
       }
       state.info.active = active;
     }
@@ -466,22 +483,43 @@ export class WorldLogic {
       const opts = clearFxOptions(this.fxOpts);
       if (desc.kind === 'steam') {
         if (state.info.active) {
-          p.set(desc.fx.x + (rng.next() - 0.5) * 1.1, desc.fx.y, desc.fx.z + (rng.next() - 0.5) * 1.1);
-          opts.scale = 1.5;
+          // Several nozzles across the grate: the plume is as wide and as tall as the volume that scalds.
+          const nozzles = dx * dx + dz * dz > STEAM_DETAIL_RANGE * STEAM_DETAIL_RANGE ? 1 : STEAM_NOZZLES;
+          const spread = (a.maxX - a.minX) * 0.75;
           opts.velocity.set(0, 3.2, 0);
-          ctx.fx.spawn('steamVent', p, opts);
+          for (let k = 0; k < nozzles; k++) {
+            p.set(desc.fx.x + (rng.next() - 0.5) * spread, desc.fx.y, desc.fx.z + (rng.next() - 0.5) * spread);
+            opts.scale = 1.5 + rng.next() * 0.7;
+            ctx.fx.spawn('steamVent', p, opts);
+          }
         } else if (this.streamTick % 3 === 0) {
           p.set(desc.fx.x + (rng.next() - 0.5) * 1.2, desc.fx.y, desc.fx.z + (rng.next() - 0.5) * 1.2);
           opts.scale = 0.55;
           ctx.fx.spawn('steamVent', p, opts);
         }
       } else if (state.info.active) {
-        // The arc jumps between the two emitter heads along the long side of its box.
+        // The arc jumps between the two emitter posts along the long side of its box.
         const alongX = a.maxX - a.minX > a.maxZ - a.minZ;
         const t = rng.next();
         p.set(alongX ? a.minX + (a.maxX - a.minX) * t : desc.fx.x, desc.fx.y + (rng.next() - 0.5) * 1.4, alongX ? desc.fx.z : a.minZ + (a.maxZ - a.minZ) * t);
         opts.scale = 1.5;
         ctx.fx.spawn('hazardArc', p, opts);
+        // The discharge itself: a bolt from post to post that wanders over the whole damage volume.
+        if (this.streamTick % ARC_BOLT_TICKS === 0) {
+          const to = this.tmp2;
+          const y0 = a.minY + 0.5 + rng.next() * 2;
+          const y1 = a.minY + 0.5 + rng.next() * 2;
+          const w0 = (rng.next() - 0.5) * 0.6;
+          const w1 = (rng.next() - 0.5) * 0.6;
+          if (alongX) {
+            p.set(a.minX, y0, desc.fx.z + w0);
+            to.set(a.maxX, y1, desc.fx.z + w1);
+          } else {
+            p.set(desc.fx.x + w0, y0, a.minZ);
+            to.set(desc.fx.x + w1, y1, a.maxZ);
+          }
+          ctx.fx.lightningBolt(p, to, this.boltOpts);
+        }
       } else if (this.streamTick % 2 === 0) {
         // Warning: the emitter heads spit sparks.
         const alongX = a.maxX - a.minX > a.maxZ - a.minZ;
@@ -640,7 +678,14 @@ export class WorldLogic {
       player.setSpeedMultiplier('hazard', slag ? SLAG_SPEED_MUL : 1);
     }
     if (player.grounded && !hazardNear && ctx.nav.isWalkable(pos.x, pos.z) && Math.abs(ctx.nav.heightAt(pos.x, pos.z, pos.y) - pos.y) < 0.6) {
-      this.lastSafe.copy(pos);
+      // Never on a jump pad: a respawn there would be thrown straight back into the air.
+      let onPad = false;
+      for (let i = 0; i < this.padStates.length; i++) {
+        const c = (this.padStates[i] as PadState).info;
+        const reach = c.radius + 0.5;
+        if ((pos.x - c.position.x) * (pos.x - c.position.x) + (pos.z - c.position.z) * (pos.z - c.position.z) < reach * reach) onPad = true;
+      }
+      if (!onPad) this.lastSafe.copy(pos);
     }
 
     // --- hazards: neutral world damage every 0.25 s of scaled time ---

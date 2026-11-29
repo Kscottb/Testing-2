@@ -71,8 +71,9 @@ cannot finish cleanly in one session is split into smaller parts first.
 
 ### Schedule
 
-A scheduled task ("Static Horizon weekly push") fires every Saturday at 9:36 PM Pacific time and runs exactly
-one push. The weekend night slot keeps it clear of other weekday work that shares the same usage allowance.
+A scheduled task ("Static Horizon weekly push") fires every Sunday at 3:36 AM Pacific time and runs exactly
+one push. The weekend slot keeps it clear of other weekday work that shares the same usage allowance, and the
+early-morning hour (moved from Saturday 9:36 PM on Nov 29) is meant to start on a fresh five-hour window.
 Measured cost of a push of two systems: roughly 40 % of one five-hour session and about 6 % of the weekly
 allowance. That only holds when the five-hour window is fresh: on Nov 21 the window had been open for about
 two and a half hours when the push began, and both builds were cut off 75 minutes in.

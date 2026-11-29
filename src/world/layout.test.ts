@@ -398,6 +398,25 @@ describe('walkable space', () => {
     expect(thin).toEqual([]);
   });
 
+  it('hangs nothing lower than 3.3 m over a walkable floor', () => {
+    // The nav grid only knows a 1.6 m agent, so every ground unit walks wherever it is walkable: an
+    // overhang must clear the tallest of them (the 3.2 m bulwark at baseline), or it would walk through it.
+    const low: string[] = [];
+    for (let r = 0; r < MAP_ROWS; r++) {
+      for (let c = 0; c < MAP_COLS; c++) {
+        if (!walkable(c, r)) continue;
+        const x = cellX(c);
+        const z = cellZ(r);
+        const floor = nav.heightAt(x, z);
+        for (const box of collision.boxes) {
+          if ((box.flags & COL.ENEMY) === 0 || box.minX >= x + 0.5 || box.maxX <= x - 0.5 || box.minZ >= z + 0.5 || box.maxZ <= z - 0.5) continue;
+          if (box.minY > floor + 0.76 && box.minY < floor + 3.3 - 1e-6) low.push(`(${x}, ${z}) under ${box.tag || 'a box'} at ${box.minY}`);
+        }
+      }
+    }
+    expect(low).toEqual([]);
+  });
+
   it('keeps hazards out of the nav grid and the slag below the banks', () => {
     for (const hazard of level.hazards) {
       const a = hazard.aabb;
@@ -539,6 +558,35 @@ describe('everything visible below 16 m inside the perimeter is collidable', () 
         expect(solidAt(x, y, z), `${kind} at (${x}, ${y}, ${z})`).toBe(true);
       }
     }
+  });
+});
+
+describe('round shells', () => {
+  it('keeps the collision of every tank, column and drum within 6.5 % of its radius of the round wall', () => {
+    let checked = 0;
+    for (const c of level.cylinders) {
+      if (c.axis !== 'y' || c.r0 !== c.r1 || c.y1 - c.y0 < 0.5) continue;
+      const boxes = (level.solids as BoxDesc[]).filter(
+        (b) => b.tag === 'round' && b.minY === c.y0 && b.maxY === c.y1 && Math.abs((b.minX + b.maxX) / 2 - c.x) < 1e-6 && Math.abs((b.minZ + b.maxZ) / 2 - c.z) < 1e-6,
+      );
+      if (boxes.length === 0) continue;
+      checked++;
+      const r = c.r0;
+      const tolerance = r * (boxes.length >= 5 ? 0.041 : 0.066);
+      // Outward: no box corner pokes further out of the round wall than the tolerance.
+      for (const b of boxes) expect(Math.hypot(b.maxX - c.x, b.maxZ - c.z) - r, `overhang at (${c.x}, ${c.z})`).toBeLessThanOrEqual(tolerance);
+      // Inward: no point of the round wall is further from the collision than the tolerance.
+      for (let k = 0; k < 360; k++) {
+        const angle = (k / 360) * Math.PI * 2;
+        const x = c.x + Math.cos(angle) * r;
+        const z = c.z + Math.sin(angle) * r;
+        let gap = Infinity;
+        for (const b of boxes) gap = Math.min(gap, footprintDistance(b, x, z));
+        expect(gap, `gap at (${c.x}, ${c.z}), ${k} degrees`).toBeLessThanOrEqual(tolerance);
+      }
+    }
+    // Three tanks, three columns and the three drums of the cradle.
+    expect(checked).toBeGreaterThanOrEqual(9);
   });
 });
 

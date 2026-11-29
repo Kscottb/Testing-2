@@ -131,8 +131,9 @@ export class PostChain {
       tLevel: { value: null },
       uSmallUv: rect(),
       uLevelUv: rect(),
-      uTexel: { value: new THREE.Vector2(1, 1) },
-      uWeight: { value: 1 },
+      // xy: texel of the smaller level, z: weight of this level. (Numbers that change per pass or per
+      // frame live in vectors: a bare `{ value: number }` boxes a heap number on every write.)
+      uTexel: { value: new THREE.Vector3(1, 1, 1) },
     };
     this.compositeU = {
       tScene: { value: this.sceneTarget.texture },
@@ -140,7 +141,6 @@ export class PostChain {
       uSceneUv: rect(),
       uBloomUv: rect(),
       uResolution: { value: new THREE.Vector2(1, 1) },
-      uTime: { value: 0 },
       uGrade: { value: new THREE.Vector4(1, 0, 1, 1) },
       uTint: { value: new THREE.Vector3(1, 1, 1) },
       uShadowTint: { value: new THREE.Vector3(1, 1, 1) },
@@ -285,11 +285,11 @@ export class PostChain {
         (this.upU.tLevel as THREE.IUniform).value = (this.down[i] as THREE.WebGLRenderTarget).texture;
         this.setLevelRect(this.upU.uSmallUv, smallLevel);
         this.setLevelRect(this.upU.uLevelUv, i);
-        (this.upU.uTexel as THREE.IUniform<THREE.Vector2>).value.set(
+        (this.upU.uTexel as THREE.IUniform<THREE.Vector3>).value.set(
           1 / (this.levelW[smallLevel] as number),
           1 / (this.levelH[smallLevel] as number),
+          LEVEL_WEIGHTS[i] as number,
         );
-        (this.upU.uWeight as THREE.IUniform<number>).value = LEVEL_WEIGHTS[i] as number;
         screen.draw(this.upsample, this.up[i] as THREE.WebGLRenderTarget);
         passes++;
         small = this.up[i] as THREE.WebGLRenderTarget;
@@ -305,7 +305,6 @@ export class PostChain {
     setRect(u.uSceneUv, this.sceneViewW, this.sceneViewH, this.width, this.height);
     this.setLevelRect(u.uBloomUv, bloomLevel);
     (u.uResolution as THREE.IUniform<THREE.Vector2>).value.set(this.sceneViewW, this.sceneViewH);
-    (u.uTime as THREE.IUniform<number>).value = frame.time;
     (u.uGrade as THREE.IUniform<THREE.Vector4>).value.set(
       frame.exposure,
       bloom ? frame.bloom / this.weightSum : 0,
@@ -316,7 +315,7 @@ export class PostChain {
     (u.uShadowTint as THREE.IUniform<THREE.Vector3>).value.copy(frame.shadowTint);
     (u.uFilm as THREE.IUniform<THREE.Vector4>).value.set(frame.vignette, frame.chromatic, frame.grain, frame.radialBlur);
     (u.uHurt as THREE.IUniform<THREE.Vector4>).value.set(frame.damage, frame.shield, frame.lowHealth, frame.heartbeat);
-    (u.uState as THREE.IUniform<THREE.Vector4>).value.set(frame.overclock, frame.dash, frame.ads, 0);
+    (u.uState as THREE.IUniform<THREE.Vector4>).value.set(frame.overclock, frame.dash, frame.ads, frame.time);
     // The flash is mixed after sRGB encoding: its colour goes in as the display values of the hex.
     const flashHex = frame.flashColor & 0xffffff;
     (u.uFlash as THREE.IUniform<THREE.Vector4>).value.set(

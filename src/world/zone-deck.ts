@@ -13,6 +13,9 @@ import { LAMP_COOL, LAMP_WARM, RAIL_COLOR } from './perimeter';
 export const PLAYER_START = { x: -66, y: 0, z: 0, yaw: -Math.PI / 2 } as const;
 export const PAD_CENTER = { x: -50, z: 0 } as const;
 
+/** Underside of the dropship's wings: taller than every ground unit that may walk beneath them. */
+export const WING_BOTTOM = 3.3;
+
 /** Container liveries: weathered industrial paint, never an accent colour. */
 export const CARGO = {
   teal: 0x2f5a63,
@@ -70,8 +73,12 @@ export function dropPadMark(b: LevelBuilder, x: number, z: number, sign: 'dropA'
 
 function dropship(b: LevelBuilder): void {
   const zc = -16;
-  // --- fuselage: closed in collision down to the deck so nothing hides under the belly ---
-  b.collide(-70, 0, zc - 2.5, -58, 3.8, zc + 2.5, COL.SOLID, 'plating', 'dropship');
+  // --- fuselage: closed in collision down to the deck so nothing hides under the belly. The belly box
+  // stands proud of the recessed gear (no decals there); the hull and roof boxes are the visible skin. ---
+  b.collide(-70, 0, zc - 2.5, -58, 0.75, zc + 2.5, COL.SOLID, 'plating', 'dropship', false);
+  b.collide(-70, 0.75, zc - 2.5, -58, 1.75, zc + 2.5, COL.SOLID, 'plating', 'dropship');
+  b.collide(-70, 1.75, zc - 2.42, -58, 3.3, zc + 2.42, COL.SOLID, 'plating', 'dropship');
+  b.collide(-69.2, 3.3, zc - 1.7, -59, 3.8, zc + 1.7, COL.SOLID, 'plating', 'dropship');
   b.mini(-70, zc - 2.5, -58, zc + 2.5, 'cover', 3.8);
   for (const s of [-1, 1]) b.visual(-68.6, 0, zc + s * 1.5 - 0.4, -59.4, 0.75, zc + s * 1.5 + 0.4, 'dark', { cast: false });
   b.visual(-67.8, 0.3, zc - 1.1, -60.2, 0.75, zc + 1.1, 'dark', { cast: false, faces: FACE.ALL });
@@ -91,15 +98,22 @@ function dropship(b: LevelBuilder): void {
   b.mini(-58, zc - 1.7, -54, zc + 1.7, 'cover', 3);
   b.light(-54.02, 0.95, zc - 1.1, -53.98, 1.1, zc - 0.5, LAMP_WARM, { intensity: 4 });
   b.light(-54.02, 0.95, zc + 0.5, -53.98, 1.1, zc + 1.1, LAMP_WARM, { intensity: 4 });
-  // --- wings with engine nacelles standing on their own gear: you can walk under the wing roots ---
+  // --- high wings carried by engine nacelles that stand on their own gear. The lane between fuselage
+  // and nacelle stays walkable, and the wing clears it by 3.3 m: nothing over a walkable floor hangs
+  // lower than the tallest ground unit (the nav grid only knows a 1.6 m agent). ---
   for (const s of [-1, 1]) {
-    const zr = zc + s * 2.5;
+    const zr = zc + s * 1.7;
     const zt = zc + s * 7;
-    b.box(-67, 2.25, Math.min(zr, zt), -61, 2.7, Math.max(zr, zt), 'hull', { mini: 'cover', faces: FACE.ALL, ao: false, top: 'hullDark' });
-    b.visual(-67.02, 2.25, Math.min(zt, zt - s * 0.5), -60.98, 2.72, Math.max(zt, zt - s * 0.5), 'trim', { cast: false, faces: FACE.ALL });
+    const ze = zc + s * 9.1;
+    b.box(-67, WING_BOTTOM, Math.min(zr, ze), -61, WING_BOTTOM + 0.45, Math.max(zr, ze), 'hull', { mini: 'cover', faces: FACE.ALL, ao: false, top: 'hullDark' });
+    b.visual(-67.02, WING_BOTTOM - 0.01, Math.min(ze, ze - s * 0.5), -60.98, WING_BOTTOM + 0.47, Math.max(ze, ze - s * 0.5), 'trim', { cast: false, faces: FACE.ALL });
     const zp0 = Math.min(zt, zt + s * 2.6);
     const zp1 = Math.max(zt, zt + s * 2.6);
-    b.collide(-69.2, 0, zp0, -60, 3.2, zp1, COL.SOLID, 'plating', 'dropship');
+    // Collision: the body is the visible skin; the gear bay under it and the nozzle cone behind it are
+    // closed by boxes that are not (no decals on those).
+    b.collide(-68.4, 0.9, zp0, -60, 3.2, zp1, COL.SOLID, 'plating', 'dropship');
+    b.collide(-68.4, 0, zp0, -60, 0.9, zp1, COL.SOLID, 'plating', 'dropship', false);
+    b.collide(-69.2, 0, zp0, -68.4, 3.2, zp1, COL.SOLID, 'plating', 'dropship', false);
     b.mini(-69.2, zp0, -60, zp1, 'cover', 3.2);
     // Nacelle body on two legs, an orange intake lip, a dark throat and a nozzle at the back.
     b.visual(-68.4, 0.9, zp0, -60.3, 3.2, zp1, 'hullDark', { faces: FACE.ALL, ao: false });
@@ -110,8 +124,8 @@ function dropship(b: LevelBuilder): void {
     b.light(-59.97, 1.98, zp0 + 0.8, -59.95, 2.12, zp1 - 0.8, LAMP_WARM, { intensity: 0.8, mode: 'pulse', phase: s * 0.25 + 0.25 });
     b.tube(-69.2, 2.05, (zp0 + zp1) / 2, 0.8, 0.75, 'x', 'dark', { r1: 1.05, segments: 14, cast: false });
     b.light(-69.26, 1.75, (zp0 + zp1) / 2 - 0.3, -69.2, 2.35, (zp0 + zp1) / 2 + 0.3, LAMP_WARM, { intensity: 1.2, mode: 'pulse', phase: s * 0.25 });
-    // A cyan running light on each nacelle: this ship is ours.
-    b.light(-64.6, 3.45, (zp0 + zp1) / 2 - 0.1, -63.8, 3.5, (zp0 + zp1) / 2 + 0.1, PALETTE.player, { intensity: 3, mode: 'pulse', phase: 0.5 });
+    // A cyan running light on the wing over each nacelle: this ship is ours.
+    b.light(-64.6, WING_BOTTOM + 0.45, (zp0 + zp1) / 2 - 0.1, -63.8, WING_BOTTOM + 0.5, (zp0 + zp1) / 2 + 0.1, PALETTE.player, { intensity: 3, mode: 'pulse', phase: 0.5 });
   }
   // --- tail: a swept fin with a stabiliser across its top ---
   b.wedge(-70, zc - 0.3, -65.8, zc + 0.3, 3.8, 3.8, 6.5, 'x-', 'hull', { steps: 3 });
@@ -123,7 +137,7 @@ function dropship(b: LevelBuilder): void {
   b.sign('meridian', -60.7, 2.65, zc + 2.44, 3.4, 0.62, 'z+', 0, 'dark');
   b.sign('cross', -67.8, 2.65, zc + 2.44, 0.95, 0.95, 'z+', 0, 'orange');
   b.sign('meridian', -62.3, 2.65, zc - 2.44, 3.4, 0.62, 'z-', 0, 'dark');
-  b.sign('noStep', -64, 2.72, zc + 4.6, 1.5, 0.6, 'up', READ.north, 'red');
+  b.sign('noStep', -64, WING_BOTTOM + 0.47, zc + 4.6, 1.5, 0.6, 'up', READ.north, 'red');
 }
 
 function controlTower(b: LevelBuilder): void {

@@ -33,12 +33,12 @@ function v4(): THREE.IUniform<THREE.Vector4> {
   return { value: new THREE.Vector4() };
 }
 
-function setColor(uniform: THREE.IUniform | undefined, look: Look, offset: number, scale = 1): void {
-  (uniform as THREE.IUniform<THREE.Vector3>).value.set(
-    (look[offset] as number) * scale,
-    (look[offset + 1] as number) * scale,
-    (look[offset + 2] as number) * scale,
-  );
+/** Copy the three numbers at `offset` of a look (a colour or a direction) into a vec3 uniform (plain field writes: nothing is boxed). */
+function setVec3(uniform: THREE.IUniform | undefined, look: Look, offset: number): void {
+  const v = (uniform as THREE.IUniform<THREE.Vector3>).value;
+  v.x = look[offset] as number;
+  v.y = look[offset + 1] as number;
+  v.z = look[offset + 2] as number;
 }
 
 export class Sky {
@@ -148,54 +148,53 @@ export class Sky {
   }
 
   /**
-   * Copy the look into the uniforms. `sunDim` is the travel dimming of the key light, `vortex` the point
-   * on the floor the storm vortex stands above.
+   * Copy the look into the uniforms. `tod` supplies the look and the travel dimming of the key light,
+   * `vortex` is the point on the floor the storm vortex stands above.
    */
-  apply(look: Look, sunDim: number, flash: LightningFlash, vortex: Vec3Like): void {
+  apply(tod: { readonly current: Look; readonly sunDim: number }, flash: LightningFlash, vortex: Vec3Like): void {
     const u = this.uniforms;
-    (u.uClock as THREE.IUniform<THREE.Vector4>).value.set(this.seconds, this.bank, this.sea, this.deck);
-    (u.uSunDir as THREE.IUniform<THREE.Vector3>).value.set(
-      look[L.SUN_DIR] as number,
-      look[L.SUN_DIR + 1] as number,
-      look[L.SUN_DIR + 2] as number,
-    );
-    (u.uStarDir as THREE.IUniform<THREE.Vector3>).value.set(
-      look[L.STAR_DIR] as number,
-      look[L.STAR_DIR + 1] as number,
-      look[L.STAR_DIR + 2] as number,
-    );
-    setColor(u.uDiscColor, look, L.DISC_COLOR);
-    (u.uSun as THREE.IUniform<THREE.Vector4>).value.set(
-      (look[L.SUN_DISC] as number) * sunDim,
-      look[L.ECLIPSE] as number,
-      0.35 + 0.65 * sunDim,
-      0,
-    );
-    setColor(u.uZenith, look, L.ZENITH);
-    setColor(u.uMid, look, L.MID);
-    setColor(u.uHorizon, look, L.FOG_COLOR);
-    setColor(u.uGlow, look, L.GLOW);
-    setColor(u.uSeaLit, look, L.SEA_LIT);
-    setColor(u.uSeaShade, look, L.SEA_SHADE);
-    setColor(u.uCloudLit, look, L.CLOUD_LIT);
-    setColor(u.uCloudShade, look, L.CLOUD_SHADE);
-    (u.uAmounts as THREE.IUniform<THREE.Vector4>).value.set(
-      look[L.STARS] as number,
-      look[L.RING] as number,
-      look[L.MOONS] as number,
-      look[L.STORM] as number,
-    );
-    setColor(u.uRingColor, look, L.RING_COLOR);
-    (u.uCloud as THREE.IUniform<THREE.Vector4>).value.set(
-      look[L.COVER] as number,
-      look[L.OVERCAST] as number,
-      look[L.VORTEX] as number,
-      look[L.NIGHT] as number,
-    );
-    (u.uVortexPos as THREE.IUniform<THREE.Vector3>).value.set(vortex.x, VORTEX_HEIGHT, vortex.z);
-    const f = u.uFlash as THREE.IUniform<THREE.Vector4>;
-    if (flash.directional) f.value.set(flash.dirX, flash.dirY, flash.dirZ, flash.value);
-    else f.value.set(0, 0, 0, flash.value);
+    const look = tod.current;
+    const sunDim = tod.sunDim;
+    const clock = (u.uClock as THREE.IUniform<THREE.Vector4>).value;
+    clock.x = this.seconds;
+    clock.y = this.bank;
+    clock.z = this.sea;
+    clock.w = this.deck;
+    setVec3(u.uSunDir, look, L.SUN_DIR);
+    setVec3(u.uStarDir, look, L.STAR_DIR);
+    setVec3(u.uDiscColor, look, L.DISC_COLOR);
+    const sun = (u.uSun as THREE.IUniform<THREE.Vector4>).value;
+    sun.x = (look[L.SUN_DISC] as number) * sunDim;
+    sun.y = look[L.ECLIPSE] as number;
+    sun.z = 0.35 + 0.65 * sunDim;
+    setVec3(u.uZenith, look, L.ZENITH);
+    setVec3(u.uMid, look, L.MID);
+    setVec3(u.uHorizon, look, L.FOG_COLOR);
+    setVec3(u.uGlow, look, L.GLOW);
+    setVec3(u.uSeaLit, look, L.SEA_LIT);
+    setVec3(u.uSeaShade, look, L.SEA_SHADE);
+    setVec3(u.uCloudLit, look, L.CLOUD_LIT);
+    setVec3(u.uCloudShade, look, L.CLOUD_SHADE);
+    const amounts = (u.uAmounts as THREE.IUniform<THREE.Vector4>).value;
+    amounts.x = look[L.STARS] as number;
+    amounts.y = look[L.RING] as number;
+    amounts.z = look[L.MOONS] as number;
+    amounts.w = look[L.STORM] as number;
+    setVec3(u.uRingColor, look, L.RING_COLOR);
+    const cloud = (u.uCloud as THREE.IUniform<THREE.Vector4>).value;
+    cloud.x = look[L.COVER] as number;
+    cloud.y = look[L.OVERCAST] as number;
+    cloud.z = look[L.VORTEX] as number;
+    cloud.w = look[L.NIGHT] as number;
+    const axis = (u.uVortexPos as THREE.IUniform<THREE.Vector3>).value;
+    axis.x = vortex.x;
+    axis.z = vortex.z;
+    const f = (u.uFlash as THREE.IUniform<THREE.Vector4>).value;
+    const aimed = flash.directional;
+    f.x = aimed ? flash.dirX : 0;
+    f.y = aimed ? flash.dirY : 0;
+    f.z = aimed ? flash.dirZ : 0;
+    f.w = flash.value;
   }
 
   dispose(): void {

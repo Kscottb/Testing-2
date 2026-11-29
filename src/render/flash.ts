@@ -2,7 +2,7 @@
  * Lightning reaction and the decay of the post impulses. Pure state (no three.js): the render system
  * reads the values every frame.
  */
-import { clamp01, smoothstep } from '../core/math';
+import { clamp01 } from '../core/math';
 import type { PostFxParams } from '../core/types';
 
 /** Length of one lightning reaction in seconds (contract: 0.25 s with 2-3 flickers). */
@@ -36,10 +36,26 @@ const PATTERNS: readonly (readonly (readonly [number, number])[])[] = [
 ];
 const FLICKER_TAU = 0.026;
 
-/** Brightness 0..1 of flicker pattern `pattern` at `t` seconds after the strike. */
-export function flickerEnvelope(pattern: number, t: number): number {
-  if (!(t >= 0) || t >= LIGHTNING_SECONDS) return 0;
-  const list = PATTERNS[pattern % PATTERNS.length] as readonly (readonly [number, number])[];
+/**
+ * Input and result of an envelope. The per-frame path hands numbers over in fields like these: a
+ * fractional argument or return value of a call the engine does not inline is boxed every time.
+ */
+interface Envelope {
+  /** Index of the flicker pattern. */
+  pattern: number;
+  /** Seconds since the strike. */
+  t: number;
+  /** Result: brightness 0..1. */
+  level: number;
+}
+
+function evalFlicker(e: Envelope): void {
+  const t = e.t;
+  if (!(t >= 0) || t >= LIGHTNING_SECONDS) {
+    e.level = 0;
+    return;
+  }
+  const list = PATTERNS[e.pattern % PATTERNS.length] as readonly (readonly [number, number])[];
   let v = 0;
   for (let i = 0; i < list.length; i++) {
     const flicker = list[i] as readonly [number, number];
@@ -48,16 +64,41 @@ export function flickerEnvelope(pattern: number, t: number): number {
     const level = flicker[1] * Math.exp(-age / FLICKER_TAU);
     if (level > v) v = level;
   }
-  return v * (1 - smoothstep(LIGHTNING_SECONDS - 0.04, LIGHTNING_SECONDS, t));
+  // Fade out over the last 0.04 s.
+  const k = t <= FADE_FROM ? 0 : (t - FADE_FROM) / (LIGHTNING_SECONDS - FADE_FROM);
+  e.level = v * (1 - k * k * (3 - 2 * k));
 }
 
+const FADE_FROM = LIGHTNING_SECONDS - 0.04;
 /** Seconds at which the soft swell is at its crest. */
 const SOFT_CREST = 0.09;
 
+function evalSoft(e: Envelope): void {
+  const t = e.t;
+  if (!(t >= 0) || t >= LIGHTNING_SOFT_SECONDS) {
+    e.level = 0;
+    return;
+  }
+  const rise = t >= SOFT_CREST - 0.01 ? 1 : t / (SOFT_CREST - 0.01);
+  const fall = t <= SOFT_CREST + 0.01 ? 0 : (t - (SOFT_CREST + 0.01)) / (LIGHTNING_SOFT_SECONDS - (SOFT_CREST + 0.01));
+  e.level = rise * rise * (3 - 2 * rise) * (1 - fall * fall * (3 - 2 * fall));
+}
+
+const scratchEnvelope: Envelope = { pattern: 0, t: 0.5, level: 0.5 };
+
+/** Brightness 0..1 of flicker pattern `pattern` at `t` seconds after the strike. */
+export function flickerEnvelope(pattern: number, t: number): number {
+  scratchEnvelope.pattern = pattern;
+  scratchEnvelope.t = t;
+  evalFlicker(scratchEnvelope);
+  return scratchEnvelope.level;
+}
+
 /** The flicker-free swell used under "reduce flashes". */
 export function softEnvelope(t: number): number {
-  if (!(t >= 0) || t >= LIGHTNING_SOFT_SECONDS) return 0;
-  return smoothstep(0, SOFT_CREST - 0.01, t) * (1 - smoothstep(SOFT_CREST + 0.01, LIGHTNING_SOFT_SECONDS, t));
+  scratchEnvelope.t = t;
+  evalSoft(scratchEnvelope);
+  return scratchEnvelope.level;
 }
 
 export const FLICKER_PATTERNS = PATTERNS.length;
@@ -74,8 +115,8 @@ export class LightningFlash {
   directional = false;
 
   private strength = 0;
-  private t = Infinity;
-  private pattern = 0;
+  /** Pattern, age (Infinity = no reaction running) and current level of the envelope. */
+  private readonly envelope: Envelope = { pattern: 0, t: Infinity, level: 0.5 };
   private soft = false;
   /** The strike has not been drawn yet: the next update keeps it at its first sample. */
   private fresh = false;
@@ -88,53 +129,58 @@ export class LightningFlash {
     const peak = clamp01(Number.isFinite(intensity) ? intensity : 0) * (reduce ? LIGHTNING_REDUCED : 1);
     if (peak <= 0) return false;
     if (this.value > peak) return false;
-    const len = Math.hypot(x, y, z);
+    const len = Math.sqrt(x * x + y * y + z * z);
     this.directional = Number.isFinite(len) && len > 1e-4;
     if (this.directional) {
       this.dirX = x / len;
       this.dirY = y / len;
       this.dirZ = z / len;
     }
-    if (reduce && this.soft && this.t !== Infinity) {
+    const envelope = this.envelope;
+    if (reduce && this.soft && envelope.t !== Infinity) {
       // A strike during a running swell lifts it back to its crest: it never restarts from black
       // (a quick series of strikes must not turn into the flicker this mode exists to avoid).
       this.strength = Math.max(this.strength, peak);
-      if (this.t > SOFT_CREST) this.t = SOFT_CREST;
+      if (envelope.t > SOFT_CREST) envelope.t = SOFT_CREST;
     } else {
       this.strength = peak;
-      this.t = 0;
+      envelope.t = 0;
       this.soft = reduce;
-      this.pattern = Math.min(FLICKER_PATTERNS - 1, Math.floor(clamp01(pick) * FLICKER_PATTERNS));
+      envelope.pattern = Math.min(FLICKER_PATTERNS - 1, Math.floor(clamp01(pick) * FLICKER_PATTERNS));
       this.fresh = true;
     }
-    this.value = this.sample();
+    this.sample();
     return true;
   }
 
   update(dt: number): void {
-    if (this.t === Infinity) return;
+    const envelope = this.envelope;
+    if (envelope.t === Infinity) return;
     if (this.fresh) {
       this.fresh = false;
     } else if (dt > 0) {
-      this.t += dt;
+      envelope.t += dt;
     }
-    if (this.t >= (this.soft ? LIGHTNING_SOFT_SECONDS : LIGHTNING_SECONDS)) {
+    if (envelope.t >= (this.soft ? LIGHTNING_SOFT_SECONDS : LIGHTNING_SECONDS)) {
       this.cancel();
       return;
     }
-    this.value = this.sample();
+    this.sample();
   }
 
   cancel(): void {
-    this.t = Infinity;
+    this.envelope.t = Infinity;
     this.value = 0;
     this.strength = 0;
     this.fresh = false;
     this.directional = false;
   }
 
-  private sample(): number {
-    return this.strength * (this.soft ? softEnvelope(this.t) : flickerEnvelope(this.pattern, this.t));
+  /** Recompute `value` from the envelope. */
+  private sample(): void {
+    if (this.soft) evalSoft(this.envelope);
+    else evalFlicker(this.envelope);
+    this.value = this.strength * this.envelope.level;
   }
 }
 
@@ -175,12 +221,55 @@ export function resetPost(post: PostFxParams): void {
   post.exposure = POST_DEFAULTS.exposure;
 }
 
-/** Let the four impulses fade by `dt` seconds of real time. */
+/** [linear, proportional] decay rates of the four impulses (see decayImpulse). */
+export const IMPULSE_DECAY = {
+  damageFlash: [0.55, 3.2],
+  shieldFlash: [0.8, 4.2],
+  flash: [0.9, 5.5],
+  chromaticBoost: [0.7, 4],
+} as const;
+
+/**
+ * Let the four impulses fade by `dt` seconds of real time. The arithmetic of decayImpulse, written out
+ * per field: the values never travel as arguments, so a fading impulse boxes nothing.
+ */
 export function decayPost(post: PostFxParams, dt: number): void {
-  post.damageFlash = decayImpulse(post.damageFlash, dt, 0.55, 3.2);
-  post.shieldFlash = decayImpulse(post.shieldFlash, dt, 0.8, 4.2);
-  post.flash = decayImpulse(post.flash, dt, 0.9, 5.5);
-  post.chromaticBoost = decayImpulse(post.chromaticBoost, dt, 0.7, 4);
+  const step = dt > 0 ? dt : 0;
+  let v = post.damageFlash;
+  if (!(v > 0)) v = 0;
+  else {
+    if (v > 1) v = 1;
+    v -= (IMPULSE_DECAY.damageFlash[0] + IMPULSE_DECAY.damageFlash[1] * v) * step;
+    if (!(v > 0)) v = 0;
+  }
+  post.damageFlash = v;
+
+  v = post.shieldFlash;
+  if (!(v > 0)) v = 0;
+  else {
+    if (v > 1) v = 1;
+    v -= (IMPULSE_DECAY.shieldFlash[0] + IMPULSE_DECAY.shieldFlash[1] * v) * step;
+    if (!(v > 0)) v = 0;
+  }
+  post.shieldFlash = v;
+
+  v = post.flash;
+  if (!(v > 0)) v = 0;
+  else {
+    if (v > 1) v = 1;
+    v -= (IMPULSE_DECAY.flash[0] + IMPULSE_DECAY.flash[1] * v) * step;
+    if (!(v > 0)) v = 0;
+  }
+  post.flash = v;
+
+  v = post.chromaticBoost;
+  if (!(v > 0)) v = 0;
+  else {
+    if (v > 1) v = 1;
+    v -= (IMPULSE_DECAY.chromaticBoost[0] + IMPULSE_DECAY.chromaticBoost[1] * v) * step;
+    if (!(v > 0)) v = 0;
+  }
+  post.chromaticBoost = v;
 }
 
 /**

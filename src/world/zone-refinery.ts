@@ -31,13 +31,15 @@ function pipeRack(b: LevelBuilder, axis: 'x' | 'z', from: number, to: number, ac
   const a1 = across + 1;
   const y = RACK_BOTTOM;
   const alongX = axis === 'x';
+  // One solid box for flyers, shots and grenades; the rack itself is beams, ties and pipes with gaps
+  // between them, so marks must not stick to the box.
   if (alongX) {
-    b.collide(from, y, a0, to, RACK_TOP, a1, COL.SOLID, 'metal', 'rack');
+    b.collide(from, y, a0, to, RACK_TOP, a1, COL.SOLID, 'metal', 'rack', false);
     b.visual(from, y, a0, to, y + 0.28, a0 + 0.2, 'hullDark', { faces: FACE.ALL, ao: false });
     b.visual(from, y, a1 - 0.2, to, y + 0.28, a1, 'hullDark', { faces: FACE.ALL, ao: false });
     for (let x = from + 1; x < to; x += 2) b.visual(x - 0.07, y + 0.05, a0 + 0.2, x + 0.07, y + 0.2, a1 - 0.2, 'steel', { cast: false, faces: FACE.ALL, ao: false });
   } else {
-    b.collide(a0, y, from, a1, RACK_TOP, to, COL.SOLID, 'metal', 'rack');
+    b.collide(a0, y, from, a1, RACK_TOP, to, COL.SOLID, 'metal', 'rack', false);
     b.visual(a0, y, from, a0 + 0.2, y + 0.28, to, 'hullDark', { faces: FACE.ALL, ao: false });
     b.visual(a1 - 0.2, y, from, a1, y + 0.28, to, 'hullDark', { faces: FACE.ALL, ao: false });
     for (let z = from + 1; z < to; z += 2) b.visual(a0 + 0.2, y + 0.05, z - 0.07, a1 - 0.2, y + 0.2, z + 0.07, 'steel', { cast: false, faces: FACE.ALL, ao: false });

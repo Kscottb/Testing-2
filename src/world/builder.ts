@@ -54,6 +54,26 @@ export interface BoxOptions {
 
 const FLOOR_MATS: readonly MatKey[] = ['deck', 'plate', 'spire', 'grate', 'hull', 'hazard', 'dark', 'steel', 'core'];
 
+/**
+ * Half extents (fractions of the radius) of axis-aligned boxes whose union stands in for a disc. Their
+ * corners lie just outside the circle, placed so that the round wall and the collision differ by the same
+ * amount inward and outward: 6.5 % of the radius with three boxes, 4 % with five.
+ */
+const DISC_3: readonly (readonly [number, number])[] = [
+  [0.9359, 0.5082],
+  [0.7531, 0.7531],
+  [0.5082, 0.9359],
+];
+const DISC_5: readonly (readonly [number, number])[] = [
+  [0.9608, 0.398],
+  [0.8571, 0.5891],
+  [0.7354, 0.7354],
+  [0.5891, 0.8571],
+  [0.398, 0.9608],
+];
+/** From this radius on a cylinder is worth five boxes (tanks, the core cradle). */
+const DISC_5_RADIUS = 1.8;
+
 /** Rectangles of equal keys on a grid, greedily merged (key 0 = empty). Calls `emit(c0, r0, c1, r1, key)`. */
 export function greedyRects(
   keys: Int32Array,
@@ -495,8 +515,8 @@ export class LevelBuilder {
   }
 
   /**
-   * Upright cylinder (tank, column, pylon). Collision is an octagon made of three boxes, so the visible
-   * round wall and the collision never differ by more than 8 % of the radius.
+   * Upright cylinder (tank, column, drum). Collision is a union of three boxes (five for large radii), so
+   * the visible round wall and the collision never differ by more than 6.5 % (4 %) of the radius.
    */
   cylinder(
     x: number,
@@ -508,13 +528,12 @@ export class LevelBuilder {
     opts: { flags?: number; segments?: number; top?: boolean; mini?: MinimapRect['kind']; tint?: number; r1?: number; cast?: boolean } = {},
   ): void {
     const flags = opts.flags ?? COL.SOLID;
-    const k = radius * 0.4142;
     const d = radius * 0.7071;
     const surface = surfaceOf(mat);
-    // The octagon sides are not the round wall: no decals on them.
-    this.collide(x - radius, y0, z - k, x + radius, y1, z + k, flags, surface, 'round', false);
-    this.collide(x - k, y0, z - radius, x + k, y1, z + radius, flags, surface, 'round', false);
-    this.collide(x - d, y0, z - d, x + d, y1, z + d, flags, surface, 'round', false);
+    // The box faces are not the round wall: no decals on them.
+    for (const [fx, fz] of radius >= DISC_5_RADIUS ? DISC_5 : DISC_3) {
+      this.collide(x - radius * fx, y0, z - radius * fz, x + radius * fx, y1, z + radius * fz, flags, surface, 'round', false);
+    }
     this.data.cylinders.push({
       x,
       z,

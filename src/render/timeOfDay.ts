@@ -3,18 +3,16 @@
  * render system reads `current` every frame.
  */
 import { TIME_OF_DAY_IDS } from '../core/constants';
-import { clamp01, smoothstep } from '../core/math';
 import type { TimeOfDayId } from '../core/types';
-import { L, LOOKS, blendLooks, sunAngleBetween } from './looks';
-import type { Look } from './looks';
+import { L, LOOKS, blendLooksBy, sunsFurtherApart } from './looks';
+import type { BlendWeights, Look } from './looks';
 
 /** Key-light directions further apart than this (radians) are not swept across the sky at full strength. */
 const TRAVEL_ANGLE = 0.3;
 
-function smootherstep(t: number): number {
-  const x = clamp01(t);
-  return x * x * x * (x * (x * 6 - 15) + 10);
-}
+/** Share of a travelling blend after which the key light is dark, and from which it comes back. */
+const TRAVEL_OUT = 0.36;
+const TRAVEL_IN = 0.64;
 
 export class TimeOfDayBlend {
   /** The look drawn right now (possibly mid-blend). */
@@ -36,6 +34,8 @@ export class TimeOfDayBlend {
   private t = 1;
   private duration = 0;
   private travels = false;
+  /** Weights of the running blend (handed to blendLooksBy in fields). */
+  private readonly weights: BlendWeights = { k: 0.5, directionK: 0.5 };
 
   constructor(private readonly looks: Readonly<Record<TimeOfDayId, Look>> = LOOKS) {
     this.to = looks.dusk;
@@ -71,7 +71,7 @@ export class TimeOfDayBlend {
     this.t = 0;
     this.duration = s;
     this.blending = true;
-    this.travels = sunAngleBetween(this.from, this.to) > TRAVEL_ANGLE;
+    this.travels = sunsFurtherApart(this.from, this.to, TRAVEL_ANGLE);
     return changed;
   }
 
@@ -79,16 +79,31 @@ export class TimeOfDayBlend {
   update(dt: number): boolean {
     if (!this.blending || !(dt > 0)) return false;
     this.t = Math.min(1, this.t + dt / this.duration);
-    const k = smootherstep(this.t);
+    // The curves are written out (no helper takes or returns a fractional number per frame).
+    const x = this.t;
+    const k = x * x * x * (x * (x * 6 - 15) + 10);
     if (this.t >= 1) {
       this.current.set(this.to);
       this.blending = false;
       this.sunDim = 1;
     } else if (this.travels) {
-      blendLooks(this.current, this.from, this.to, k, smoothstep(0.36, 0.64, k));
-      this.sunDim = Math.max(1 - smoothstep(0, 0.36, k), smoothstep(0.64, 1, k));
+      // The light fades out over the first part of the blend, moves in the dark, fades back in.
+      let move = (k - TRAVEL_OUT) / (TRAVEL_IN - TRAVEL_OUT);
+      move = move < 0 ? 0 : move > 1 ? 1 : move;
+      let out = k / TRAVEL_OUT;
+      out = out > 1 ? 1 : out;
+      let back = (k - TRAVEL_IN) / (1 - TRAVEL_IN);
+      back = back < 0 ? 0 : back;
+      const fadeOut = 1 - out * out * (3 - 2 * out);
+      const fadeIn = back * back * (3 - 2 * back);
+      this.weights.k = k;
+      this.weights.directionK = move * move * (3 - 2 * move);
+      blendLooksBy(this.current, this.from, this.to, this.weights);
+      this.sunDim = fadeOut > fadeIn ? fadeOut : fadeIn;
     } else {
-      blendLooks(this.current, this.from, this.to, k);
+      this.weights.k = k;
+      this.weights.directionK = k;
+      blendLooksBy(this.current, this.from, this.to, this.weights);
       this.sunDim = 1;
     }
     this.version++;

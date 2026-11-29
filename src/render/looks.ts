@@ -293,7 +293,9 @@ export const LOOKS: Readonly<Record<TimeOfDayId, Look>> = (() => {
 })();
 
 /** Spherical interpolation of the unit vector at `offset` (falls back to a or b for degenerate input). */
-function slerpAt(out: Float32Array, a: Float32Array, b: Float32Array, offset: number, k: number): void {
+function slerpAt(out: Float32Array, a: Float32Array, b: Float32Array, offset: number, weights: BlendWeights, direction: boolean): void {
+  const raw = direction ? weights.directionK : weights.k;
+  const k = raw < 0 ? 0 : raw > 1 ? 1 : raw;
   const ax = a[offset] as number;
   const ay = a[offset + 1] as number;
   const az = a[offset + 2] as number;
@@ -314,7 +316,8 @@ function slerpAt(out: Float32Array, a: Float32Array, b: Float32Array, offset: nu
   let x = ax * wa + bx * wb;
   let y = ay * wa + by * wb;
   let z = az * wa + bz * wb;
-  const len = Math.hypot(x, y, z);
+  // (Math.hypot would box its arguments on every call.)
+  const len = Math.sqrt(x * x + y * y + z * z);
   if (!(len > 1e-5)) {
     const pick = k < 0.5 ? a : b;
     x = pick[offset] as number;
@@ -330,6 +333,11 @@ function slerpAt(out: Float32Array, a: Float32Array, b: Float32Array, offset: nu
   out[offset + 2] = z;
 }
 
+/** True when the key-light directions of two looks are further apart than `angle` radians. */
+export function sunsFurtherApart(a: Look, b: Look, angle: number): boolean {
+  return sunAngleBetween(a, b) > angle;
+}
+
 /** Angle in radians between the key-light directions of two looks. */
 export function sunAngleBetween(a: Look, b: Look): number {
   const o = L.SUN_DIR;
@@ -340,17 +348,35 @@ export function sunAngleBetween(a: Look, b: Look): number {
   return Math.acos(Math.min(1, Math.max(-1, dot)));
 }
 
+/** Blend weights 0..1: `k` for everything, `directionK` for the key-light direction. */
+export interface BlendWeights {
+  k: number;
+  directionK: number;
+}
+
 /**
  * out = a blended toward b by k (0..1): numbers and colours linearly, the two directions on the sphere.
  * `directionK` lets the caller move the light on its own curve (see TimeOfDayBlend). `out` may be a or b.
  */
 export function blendLooks(out: Look, a: Look, b: Look, k: number, directionK: number = k): Look {
-  const t = clamp01(k);
-  const td = clamp01(directionK);
+  blendArgs.k = k;
+  blendArgs.directionK = directionK;
+  return blendLooksBy(out, a, b, blendArgs);
+}
+
+const blendArgs: BlendWeights = { k: 0.5, directionK: 0.5 };
+
+/**
+ * blendLooks with the weights handed over in fields: the per-frame caller passes no bare fractional
+ * number (an argument of a call the engine does not inline is boxed).
+ */
+export function blendLooksBy(out: Look, a: Look, b: Look, weights: BlendWeights): Look {
+  const k = weights.k;
+  const t = k < 0 ? 0 : k > 1 ? 1 : k;
   // Directions first: they read a and b before the linear pass may overwrite an aliased `out`.
   const sx = out === a || out === b ? scratchDirs : out;
-  slerpAt(sx, a, b, L.SUN_DIR, td);
-  slerpAt(sx, a, b, L.STAR_DIR, t);
+  slerpAt(sx, a, b, L.SUN_DIR, weights, true);
+  slerpAt(sx, a, b, L.STAR_DIR, weights, false);
   const s0 = sx[L.SUN_DIR] as number;
   const s1 = sx[L.SUN_DIR + 1] as number;
   const s2 = sx[L.SUN_DIR + 2] as number;

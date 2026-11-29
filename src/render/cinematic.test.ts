@@ -15,6 +15,7 @@ import {
   VICTORY_ORBIT_SPEED,
   VICTORY_RADIUS_FACTOR,
   VictoryCamera,
+  centripetalPoint,
   handheldDrift,
   makeCameraPose,
 } from './cinematic';
@@ -32,6 +33,47 @@ const LOOP: CinematicShot[] = [
   key([95, 16, -26], [60, 4, 0], 6, { fov: 70 }),
   key([20, 30, -50], [10, 0, 0], 8),
 ];
+
+describe('centripetalPoint', () => {
+  const sets: [string, THREE.Vector3[]][] = [
+    ['a loop', LOOP.map((k) => k.position)],
+    ['two points', [new THREE.Vector3(1, 2, 3), new THREE.Vector3(-4, 0.5, 9)]],
+    ['three points', [new THREE.Vector3(0, 0, 0), new THREE.Vector3(10, 1, 0), new THREE.Vector3(10, 2, 14)]],
+    [
+      'repeated points',
+      [new THREE.Vector3(0, 5, 0), new THREE.Vector3(0, 5, 0), new THREE.Vector3(8, 5, 2), new THREE.Vector3(8, 5, 2), new THREE.Vector3(-3, 9, 7)],
+    ],
+  ];
+
+  it('is the curve of THREE.CatmullRomCurve3(points, closed, "centripetal"), to rounding', () => {
+    const out = new THREE.Vector3();
+    const expected = new THREE.Vector3();
+    for (const [, points] of sets) {
+      for (const closed of [false, true]) {
+        const curve = new THREE.CatmullRomCurve3(points, closed, 'centripetal');
+        const segments = closed ? points.length : points.length - 1;
+        for (let segment = 0; segment < segments; segment++) {
+          for (let step = 0; step < 16; step++) {
+            const u = step / 16;
+            centripetalPoint(points, closed, segment, u, out);
+            curve.getPoint((segment + u) / segments, expected);
+            expect(out.distanceTo(expected)).toBeLessThan(1e-9);
+          }
+        }
+      }
+    }
+  });
+
+  it('passes through its control points', () => {
+    const out = new THREE.Vector3();
+    for (const [, points] of sets) {
+      for (let i = 0; i < points.length - 1; i++) {
+        expect(centripetalPoint(points, false, i, 0, out).distanceTo(points[i] as THREE.Vector3)).toBeLessThan(1e-9);
+        expect(centripetalPoint(points, false, i, 1, out).distanceTo(points[i + 1] as THREE.Vector3)).toBeLessThan(1e-9);
+      }
+    }
+  });
+});
 
 describe('CinematicPath: closed loop', () => {
   it('follows exactly the closed centripetal Catmull-Rom of three.js with linear time per key', () => {
@@ -339,13 +381,14 @@ describe('VictoryCamera', () => {
     const hover = 10;
     cam.begin(new THREE.Vector3(80, 3, -4), center);
     const pose = makeCameraPose();
-    cam.update(0, center, radius, hover, pose);
+    const arena = { center, radius, hoverHeight: hover };
+    cam.update(0, arena, pose);
     // Starts on the side of the arena the camera was on (+X here).
     expect(pose.position.x).toBeCloseTo(center.x + radius * VICTORY_RADIUS_FACTOR, 4);
     expect(pose.position.z).toBeCloseTo(center.z, 4);
     const a0 = Math.atan2(pose.position.x - center.x, pose.position.z - center.z);
     for (let i = 0; i < 300; i++) {
-      cam.update(1 / 60, center, radius, hover, pose);
+      cam.update(1 / 60, arena, pose);
       expect(Math.hypot(pose.position.x - center.x, pose.position.z - center.z)).toBeCloseTo(radius * VICTORY_RADIUS_FACTOR, 4);
       expect(pose.position.y).toBeCloseTo(center.y + hover * VICTORY_HEIGHT_FACTOR, 5);
       expect(pose.target.distanceTo(center)).toBe(0);
@@ -361,7 +404,7 @@ describe('VictoryCamera', () => {
     const cam = new VictoryCamera();
     const center = new THREE.Vector3(0, 0, 0);
     cam.begin(new THREE.Vector3(0, 9, 0), center);
-    const pose = cam.update(0, center, 20, 10, makeCameraPose());
+    const pose = cam.update(0, { center, radius: 20, hoverHeight: 10 }, makeCameraPose());
     expect(Number.isFinite(pose.position.x + pose.position.z)).toBe(true);
     expect(Math.hypot(pose.position.x, pose.position.z)).toBeCloseTo(25, 5);
   });
@@ -375,7 +418,7 @@ describe('handheldDrift', () => {
     for (let t = 0; t < 600; t += 0.05) {
       position.set(0, 0, 0);
       target.set(0, 0, 0);
-      handheldDrift(t, position, target);
+      handheldDrift({ menu: t }, position, target);
       max = Math.max(max, position.length());
       expect(target.length()).toBeLessThan(0.4);
     }

@@ -4,7 +4,7 @@
  * stays visible for good; only colours, intensities and positions change.
  */
 import * as THREE from 'three';
-import { clamp01, damp } from '../core/math';
+import { clamp01 } from '../core/math';
 import { PALETTE } from '../core/palette';
 import type { QualityParams } from '../core/types';
 import { makeRawMaterial } from './gpu';
@@ -58,17 +58,31 @@ export function snapShadowFocus(
   texel: number,
   out: THREE.Vector3,
 ): THREE.Vector3 {
+  texelHolder.texelSize = texel;
+  return snapShadowFocusTo(focus, toSun, texelHolder, out);
+}
+
+/** snapShadowFocus with the texel size handed over in a field (the per-frame path passes no bare numbers). */
+function snapShadowFocusTo(
+  focus: THREE.Vector3,
+  toSun: THREE.Vector3,
+  holder: { readonly texelSize: number },
+  out: THREE.Vector3,
+): THREE.Vector3 {
   // The basis three's lookAt builds for a camera looking down -toSun with +Y up.
   axisZ.copy(toSun);
   axisX.crossVectors(THREE.Object3D.DEFAULT_UP, axisZ);
-  if (axisX.lengthSq() < 1e-8) axisX.set(1, 0, 0);
+  if (axisX.lengthSq() < 1e-8) axisX.copy(AXIS_X);
   axisX.normalize();
   axisY.crossVectors(axisZ, axisX);
-  const t = texel > 0 ? texel : 1;
-  const x = Math.round(focus.dot(axisX) / t) * t;
-  const y = Math.round(focus.dot(axisY) / t) * t;
-  const z = focus.dot(axisZ);
-  return out.set(0, 0, 0).addScaledVector(axisX, x).addScaledVector(axisY, y).addScaledVector(axisZ, z);
+  const t = holder.texelSize > 0 ? holder.texelSize : 1;
+  const x = Math.round((focus.x * axisX.x + focus.y * axisX.y + focus.z * axisX.z) / t) * t;
+  const y = Math.round((focus.x * axisY.x + focus.y * axisY.y + focus.z * axisY.z) / t) * t;
+  const z = focus.x * axisZ.x + focus.y * axisZ.y + focus.z * axisZ.z;
+  out.x = axisX.x * x + axisY.x * y + axisZ.x * z;
+  out.y = axisX.y * x + axisY.y * y + axisZ.y * z;
+  out.z = axisX.z * x + axisY.z * y + axisZ.z * z;
+  return out;
 }
 
 const axisX = new THREE.Vector3();
@@ -81,6 +95,12 @@ const sunDir = new THREE.Vector3();
 const viewDir = new THREE.Vector3();
 const rotation = new THREE.Matrix4();
 const lightning = new THREE.Color(PALETTE.lightning);
+const AXIS_X = new THREE.Vector3(1, 0, 0);
+const ORIGIN = new THREE.Vector3(0, 0, 0);
+const DEFAULT_FORWARD = new THREE.Vector3(0, 0, -1);
+// A field that only ever holds numbers is written in place. (Not `{ value }`: every uniform has that shape
+// and holds objects in it, which makes the engine box each number stored there.)
+const texelHolder = { texelSize: 0.5 };
 
 export class LightRig {
   /** World scene. */
@@ -98,10 +118,14 @@ export class LightRig {
   private sunlit = 1;
   private extent = SHADOW_EXTENT_NEAR;
   private mapSize = 2048;
+  /** World size of one shadow texel (the snap reads it from here). */
+  texelSize = 0.5;
   /**
-   * Four invisible casters (mesh / instanced mesh, single / double sided). While shown they make the
-   * shadow pass compile every depth-program variant the game uses, so the first instanced or
-   * double-sided enemy that walks into the sun does not compile one mid-fight.
+   * Nine invisible casters (mesh / instanced mesh / instanced mesh with instance colours, each front,
+   * double and back sided). While shown they make the shadow pass compile the depth-program variants
+   * plain casters use, so the first instanced or double-sided enemy that walks into the sun does not
+   * compile one mid-fight. (Casters with an alpha-tested or displaced material get a depth program of
+   * their own from three.js the first time they are inside the shadow box; nothing generic can prime it.)
    */
   private readonly primer = new THREE.Group();
   private readonly primerGeometry = new THREE.BufferGeometry();
@@ -125,13 +149,17 @@ export class LightRig {
     this.primerGeometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(9), 3));
     this.primerGeometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1);
     cam.layers.enable(PRIMER_LAYER);
-    for (const side of [THREE.FrontSide, THREE.DoubleSide]) {
+    const white = new THREE.Color(1, 1, 1);
+    for (const side of [THREE.FrontSide, THREE.DoubleSide, THREE.BackSide]) {
       const material = makeRawMaterial('render.shadowPrimer', PRIMER_VERTEX, PRIMER_FRAGMENT, {});
       material.side = side;
       this.primerMaterials.push(material);
       const mesh = new THREE.Mesh(this.primerGeometry, material);
       const instanced = new THREE.InstancedMesh(this.primerGeometry, material, 1);
-      for (const caster of [mesh, instanced]) {
+      // Per-instance colours are part of the vertex stage, hence a variant of their own.
+      const tinted = new THREE.InstancedMesh(this.primerGeometry, material, 1);
+      tinted.setColorAt(0, white);
+      for (const caster of [mesh, instanced, tinted]) {
         caster.castShadow = true;
         caster.frustumCulled = false;
         caster.layers.set(PRIMER_LAYER);
@@ -182,7 +210,8 @@ export class LightRig {
   update(dt: number, sunlit: boolean): void {
     if (dt > 0) {
       this.muzzleLevel = Math.max(0, this.muzzleLevel - dt / MUZZLE_SECONDS);
-      this.sunlit = damp(this.sunlit, sunlit ? 1 : 0, 9, dt);
+      // Exponential approach, sharpness 9 per second.
+      this.sunlit += ((sunlit ? 1 : 0) - this.sunlit) * (1 - Math.exp(-9 * dt));
     }
   }
 
@@ -193,76 +222,96 @@ export class LightRig {
   }
 
   /**
-   * Write the look into the lights. `sunDim` = travel dimming of the key light, `flash` = lightning
-   * boost 0..1, `camera` = the world camera (the view-scene rig is expressed in its space).
+   * Write the look into the lights. `tod` supplies the look and the travel dimming of the key light,
+   * `flash` the lightning boost 0..1, `camera` is the world camera (the view-scene rig is expressed in its
+   * space). Numbers reach the lights as plain field writes: a call with fractional arguments that the
+   * engine does not inline would box every one of them, every frame.
    */
-  apply(look: Look, sunDim: number, flash: number, camera: THREE.Camera): void {
-    const f = flash > 0 ? flash : 0;
-    const baseSun = (look[L.SUN_INTENSITY] as number) * sunDim;
+  apply(tod: { readonly current: Look; readonly sunDim: number }, flash: { readonly value: number }, camera: THREE.Camera): void {
+    const look = tod.current;
+    const f = flash.value > 0 ? flash.value : 0;
+    const baseSun = (look[L.SUN_INTENSITY] as number) * tod.sunDim;
     const baseHemi = (look[L.HEMI_INTENSITY] as number) * HEMI_SHARE;
-    sunDir.set(look[L.SUN_DIR] as number, look[L.SUN_DIR + 1] as number, look[L.SUN_DIR + 2] as number);
+    sunDir.x = look[L.SUN_DIR] as number;
+    sunDir.y = look[L.SUN_DIR + 1] as number;
+    sunDir.z = look[L.SUN_DIR + 2] as number;
 
     // A flash shifts the key toward lightning white-violet and lifts both lights.
     const sunIntensity = baseSun + f * FLASH_SUN;
     const mixToFlash = sunIntensity > 1e-4 ? (f * FLASH_SUN) / sunIntensity : 0;
-    this.sun.color.setRGB(look[L.SUN_COLOR] as number, look[L.SUN_COLOR + 1] as number, look[L.SUN_COLOR + 2] as number);
-    this.sun.color.lerp(lightning, mixToFlash);
+    const sun = this.sun.color;
+    sun.r = (look[L.SUN_COLOR] as number) + (lightning.r - (look[L.SUN_COLOR] as number)) * mixToFlash;
+    sun.g = (look[L.SUN_COLOR + 1] as number) + (lightning.g - (look[L.SUN_COLOR + 1] as number)) * mixToFlash;
+    sun.b = (look[L.SUN_COLOR + 2] as number) + (lightning.b - (look[L.SUN_COLOR + 2] as number)) * mixToFlash;
     this.sun.intensity = sunIntensity;
 
     const hemiMix = clamp01(f * 0.7);
-    this.hemi.color.setRGB(look[L.HEMI_SKY] as number, look[L.HEMI_SKY + 1] as number, look[L.HEMI_SKY + 2] as number);
-    this.hemi.color.lerp(lightning, hemiMix);
-    this.hemi.groundColor.setRGB(
-      look[L.HEMI_GROUND] as number,
-      look[L.HEMI_GROUND + 1] as number,
-      look[L.HEMI_GROUND + 2] as number,
-    );
-    this.hemi.groundColor.lerp(lightning, hemiMix * 0.4);
+    const sky = this.hemi.color;
+    sky.r = (look[L.HEMI_SKY] as number) + (lightning.r - (look[L.HEMI_SKY] as number)) * hemiMix;
+    sky.g = (look[L.HEMI_SKY + 1] as number) + (lightning.g - (look[L.HEMI_SKY + 1] as number)) * hemiMix;
+    sky.b = (look[L.HEMI_SKY + 2] as number) + (lightning.b - (look[L.HEMI_SKY + 2] as number)) * hemiMix;
+    const groundMix = hemiMix * 0.4;
+    const ground = this.hemi.groundColor;
+    ground.r = (look[L.HEMI_GROUND] as number) + (lightning.r - (look[L.HEMI_GROUND] as number)) * groundMix;
+    ground.g = (look[L.HEMI_GROUND + 1] as number) + (lightning.g - (look[L.HEMI_GROUND + 1] as number)) * groundMix;
+    ground.b = (look[L.HEMI_GROUND + 2] as number) + (lightning.b - (look[L.HEMI_GROUND + 2] as number)) * groundMix;
     this.hemi.intensity = baseHemi * (1 + f * FLASH_HEMI) + f * 0.5;
 
     // First-person rig: the same light, expressed in view space (the view camera never moves).
     rotation.extractRotation(camera.matrixWorldInverse);
     viewDir.copy(sunDir).applyMatrix4(rotation);
     this.viewSun.position.copy(viewDir);
-    this.viewSun.color.copy(this.sun.color);
+    this.viewSun.color.copy(sun);
     // In the shade of the rig the weapon loses the direct sun but never the lightning.
     const shade = SHADE_FLOOR + (1 - SHADE_FLOOR) * this.sunlit;
     this.viewSun.intensity = baseSun * shade + f * FLASH_SUN;
-    viewDir.set(0, 1, 0).applyMatrix4(rotation);
+    viewDir.copy(THREE.Object3D.DEFAULT_UP).applyMatrix4(rotation);
     this.viewHemi.position.copy(viewDir);
-    this.viewHemi.color.copy(this.hemi.color);
-    this.viewHemi.groundColor.copy(this.hemi.groundColor);
+    this.viewHemi.color.copy(sky);
+    this.viewHemi.groundColor.copy(ground);
     this.viewHemi.intensity = this.hemi.intensity * 1.15;
-    this.viewRim.color.copy(this.hemi.color);
+    this.viewRim.color.copy(sky);
     this.viewRim.intensity = 0.55 + 0.6 * (look[L.NIGHT] as number) + f * 1.5;
     this.muzzle.intensity = this.muzzleLevel * MUZZLE_CANDELA;
   }
 
   /**
-   * Centre the shadow box on what the camera looks at, snapped to shadow texels. `wide` selects the
-   * larger box of the cinematic and free cameras.
+   * Centre the shadow box on what the camera looks at, snapped to shadow texels. `floor` is a point on
+   * the floor the camera stands above (null = height 0), `wide` selects the larger box of the cinematic
+   * and free cameras.
    */
-  aimShadow(look: Look, camera: THREE.Camera, floorY: number, wide: boolean): void {
-    sunDir.set(look[L.SUN_DIR] as number, look[L.SUN_DIR + 1] as number, look[L.SUN_DIR + 2] as number);
+  aimShadow(look: Look, camera: THREE.Camera, floor: { readonly y: number } | null, wide: boolean): void {
+    sunDir.x = look[L.SUN_DIR] as number;
+    sunDir.y = look[L.SUN_DIR + 1] as number;
+    sunDir.z = look[L.SUN_DIR + 2] as number;
     const m = camera.matrixWorld.elements;
-    forward.set(-(m[8] as number), -(m[9] as number), -(m[10] as number));
+    forward.x = -(m[8] as number);
+    forward.y = -(m[9] as number);
+    forward.z = -(m[10] as number);
     if (forward.lengthSq() > 1e-8) forward.normalize();
-    else forward.set(0, 0, -1);
+    else forward.copy(DEFAULT_FORWARD);
     const cx = m[12] as number;
     const cy = m[13] as number;
     const cz = m[14] as number;
     // Where the view axis meets the floor, kept between "just ahead" and "the far end of the box".
+    const floorY = floor && Number.isFinite(floor.y) ? floor.y : 0;
     const height = cy - floorY;
     let reach = forward.y < -0.02 && height > 0 ? height / -forward.y : Infinity;
     const want = wide ? SHADOW_EXTENT_WIDE : SHADOW_EXTENT_NEAR;
     reach = Math.min(reach, want * (wide ? 1.4 : 0.5));
     if (wide !== (this.extent === SHADOW_EXTENT_WIDE)) this.setExtent(want);
-    focus.set(cx + forward.x * reach, cy + forward.y * reach, cz + forward.z * reach);
-    if (!Number.isFinite(focus.x + focus.y + focus.z)) focus.set(0, 0, 0);
-    snapShadowFocus(focus, sunDir, (2 * this.extent) / this.mapSize, snapped);
+    focus.x = cx + forward.x * reach;
+    focus.y = cy + forward.y * reach;
+    focus.z = cz + forward.z * reach;
+    if (!Number.isFinite(focus.x + focus.y + focus.z)) focus.copy(ORIGIN);
+    this.texelSize = (2 * this.extent) / this.mapSize;
+    snapShadowFocusTo(focus, sunDir, this, snapped);
     this.sun.target.position.copy(snapped);
-    this.sun.position.copy(snapped).addScaledVector(sunDir, SHADOW_DISTANCE);
-    this.primer.position.copy(snapped);
+    snapped.x += sunDir.x * SHADOW_DISTANCE;
+    snapped.y += sunDir.y * SHADOW_DISTANCE;
+    snapped.z += sunDir.z * SHADOW_DISTANCE;
+    this.sun.position.copy(snapped);
+    this.primer.position.copy(this.sun.target.position);
   }
 
   dispose(): void {

@@ -90,11 +90,11 @@ uniform sampler2D tSmall;
 uniform sampler2D tLevel;
 uniform vec4 uSmallUv;
 uniform vec4 uLevelUv;
-uniform vec2 uTexel;
-uniform float uWeight;
+// xy: texel of the smaller level, z: weight of this level
+uniform vec3 uTexel;
 
 vec3 tap(vec2 uv, float x, float y) {
-  return texture(tSmall, min(uv + uTexel * vec2(x, y), uSmallUv.zw)).rgb;
+  return texture(tSmall, min(uv + uTexel.xy * vec2(x, y), uSmallUv.zw)).rgb;
 }
 
 void main() {
@@ -103,7 +103,7 @@ void main() {
   s += (tap(uv, -1.0, 0.0) + tap(uv, 1.0, 0.0) + tap(uv, 0.0, -1.0) + tap(uv, 0.0, 1.0)) * 2.0;
   s += tap(uv, -1.0, -1.0) + tap(uv, 1.0, -1.0) + tap(uv, -1.0, 1.0) + tap(uv, 1.0, 1.0);
   vec3 level = texture(tLevel, min(vUv * uLevelUv.xy, uLevelUv.zw)).rgb;
-  fragColor = vec4(level * uWeight + s * 0.0625, 1.0);
+  fragColor = vec4(level * uTexel.z + s * 0.0625, 1.0);
 }
 `;
 
@@ -122,7 +122,6 @@ uniform sampler2D tBloom;
 uniform vec4 uSceneUv;
 uniform vec4 uBloomUv;
 uniform vec2 uResolution;
-uniform float uTime;
 // x: exposure, y: bloom strength, z: contrast, w: saturation
 uniform vec4 uGrade;
 uniform vec3 uTint;
@@ -131,7 +130,7 @@ uniform vec3 uShadowTint;
 uniform vec4 uFilm;
 // x: damage, y: shield, z: low health, w: heartbeat 0..1
 uniform vec4 uHurt;
-// x: overclock, y: dash, z: ADS
+// x: overclock, y: dash, z: ADS, w: time in seconds (wrapped)
 uniform vec4 uState;
 // rgb: flash colour (sRGB encoded), a: amount
 uniform vec4 uFlash;
@@ -224,7 +223,7 @@ void main() {
   // Radial blur toward the centre (dash, Overclock): the middle of the view stays sharp.
   if (uFilm.w > 0.001) {
     float mask = smoothstep(0.1, 0.8, rn) * uFilm.w;
-    float jitter = hash12(gl_FragCoord.xy + fract(uTime) * 61.0);
+    float jitter = hash12(gl_FragCoord.xy + fract(uState.w) * 61.0);
     vec3 acc = col;
     float total = 1.0;
     for (int i = 1; i <= 6; i++) {
@@ -261,7 +260,7 @@ void main() {
     float lanes = angle * 22.28 + 70.0;
     float rnd = hash12(vec2(floor(lanes), 3.7));
     float thin = 1.0 - smoothstep(0.06, 0.24, abs(fract(lanes) - 0.5));
-    float travel = fract(rn * 1.5 - uTime * (0.3 + 0.5 * rnd) + rnd * 7.0);
+    float travel = fract(rn * 1.5 - uState.w * (0.3 + 0.5 * rnd) + rnd * 7.0);
     float streak = smoothstep(0.0, 0.4, travel) * (1.0 - smoothstep(0.4, 0.95, travel)) * step(0.6, rnd) * thin;
     float rim = smoothstep(0.52, 1.05, rn);
     col += uShieldColor * uState.x * (streak * rim * 0.4 + rim * rim * 0.07);
@@ -269,7 +268,7 @@ void main() {
   // Dash: a burst of hair-thin speed lines.
   if (uState.y > 0.001) {
     float lanes = angle * 50.93 + 160.0;
-    float rnd = hash12(vec2(floor(lanes), floor(uTime * 30.0)));
+    float rnd = hash12(vec2(floor(lanes), floor(uState.w * 30.0)));
     float thin = 1.0 - smoothstep(0.05, 0.3, abs(fract(lanes) - 0.5));
     float line = step(0.86, rnd) * thin * smoothstep(0.5, 1.05, rn);
     col += vec3(0.75, 0.92, 1.0) * (line * uState.y * 0.22);
@@ -286,13 +285,13 @@ void main() {
   col = mix(col, uDamageColor, uHurt.x * (0.05 + 0.95 * wash * sqrt(wash)) * 0.78);
   // Shield hit: a cyan flare around the rim with a fine scanline shimmer.
   float flare = uHurt.y * pow(smoothstep(0.4, 1.05, rn), 1.7);
-  col += uShieldColor * flare * (0.5 + 0.1 * sin(gl_FragCoord.y * 1.4 + uTime * 40.0));
+  col += uShieldColor * flare * (0.5 + 0.1 * sin(gl_FragCoord.y * 1.4 + uState.w * 40.0));
 
   vec3 srgb = encodeSrgb(clamp(col, 0.0, 1.0));
   // Full-screen flash, mixed in display space so half the intensity looks like half a white-out.
   srgb = mix(srgb, uFlash.rgb, uFlash.a);
-  float noise = hash12(gl_FragCoord.xy + fract(uTime * 7.31) * 173.0);
-  float noise2 = hash12(gl_FragCoord.yx * 1.37 + fract(uTime * 3.17) * 89.0);
+  float noise = hash12(gl_FragCoord.xy + fract(uState.w * 7.31) * 173.0);
+  float noise2 = hash12(gl_FragCoord.yx * 1.37 + fract(uState.w * 3.17) * 89.0);
   // Film grain (decorative) and a one-step triangular dither against banding in the sky (always).
   float lum = dot(srgb, LUMA);
   srgb += (noise - 0.5) * uFilm.z * (1.0 - 0.6 * lum);

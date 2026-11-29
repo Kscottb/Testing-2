@@ -25,9 +25,13 @@ export const GOVERNOR = {
   SUSTAINED_HITCH_FRAMES: 5,
   /** Nothing is measured for this long after a mode change, a resize or a preset change. */
   SETTLE_SECONDS: 2,
-  /** After a scale proved too expensive it is not tried again for this long (doubles up to the maximum). */
+  /**
+   * A scale that proved too expensive is not tried again for this long. The wait doubles (up to the
+   * maximum) every time a climb back to it fails, i.e. it had to be left again within BOUNCE_SECONDS.
+   */
   RETRY_SECONDS: 8,
   RETRY_MAX_SECONDS: 64,
+  BOUNCE_SECONDS: 4,
 } as const;
 
 /** Round to the 0.05 grid so the scale never drifts by float error. */
@@ -50,6 +54,8 @@ export class ResolutionGovernor {
   private calm = 0;
   /** Length of the current unbroken run of hitch frames. */
   private hitches = 0;
+  /** Measured seconds since the last step up. */
+  private sinceUp = Infinity;
 
   /** A mode change, resize, preset change or a hidden page: measure nothing for SETTLE_SECONDS. */
   disturb(): void {
@@ -70,6 +76,7 @@ export class ResolutionGovernor {
     this.retry = GOVERNOR.RETRY_SECONDS;
     this.calm = 0;
     this.hitches = 0;
+    this.sinceUp = Infinity;
   }
 
   /**
@@ -100,6 +107,7 @@ export class ResolutionGovernor {
     if (this.time < GOVERNOR.WINDOW_SECONDS) return false;
 
     const fps = this.frames / this.time;
+    this.sinceUp += this.time;
     this.time = 0;
     this.frames = 0;
     const before = this.scale;
@@ -107,10 +115,14 @@ export class ResolutionGovernor {
     if (fps < GOVERNOR.DOWN_FPS) {
       if (this.scale > GOVERNOR.MIN_SCALE) {
         const step = fps < GOVERNOR.PANIC_FPS ? GOVERNOR.PANIC_STEP : GOVERNOR.STEP;
-        // The scale we are leaving was too expensive: stay below it for a while, longer every time.
+        // The scale we are leaving is too expensive right now: stay below it for a while. If we had only
+        // just climbed to it, the climb failed, and the next attempt waits longer every time. A slide
+        // that follows a calm stretch is a heavy moment, not a bounce: when it is over the scale may
+        // climb straight back.
+        const bounced = this.sinceUp <= GOVERNOR.BOUNCE_SECONDS;
         this.blocked = this.scale;
-        this.blockedLeft = this.retry;
-        this.retry = Math.min(GOVERNOR.RETRY_MAX_SECONDS, this.retry * 2);
+        this.blockedLeft = bounced ? this.retry : GOVERNOR.RETRY_SECONDS;
+        if (bounced) this.retry = Math.min(GOVERNOR.RETRY_MAX_SECONDS, this.retry * 2);
         this.calm = 0;
         this.scale = Math.max(GOVERNOR.MIN_SCALE, grid(this.scale - step));
       }
@@ -118,6 +130,7 @@ export class ResolutionGovernor {
       const next = Math.min(GOVERNOR.MAX_SCALE, grid(this.scale + GOVERNOR.STEP));
       if (next < this.blocked || this.blockedLeft <= 0) {
         this.scale = next;
+        this.sinceUp = 0;
         if (next >= this.blocked) this.blocked = Infinity;
       }
     }

@@ -162,6 +162,34 @@ describe('ResolutionGovernor', () => {
     expect(gov.scale).toBeGreaterThanOrEqual(0.8 - 1e-9);
   });
 
+  it('climbs straight back after a heavy moment, but waits longer and longer for a scale that keeps failing', () => {
+    // A fight drags the frame rate down for a few seconds, then it is over.
+    const gov = new ResolutionGovernor();
+    feed(gov, 60, 3);
+    feed(gov, 30, 6);
+    expect(gov.scale).toBeLessThanOrEqual(0.7);
+    feed(gov, 60, 22);
+    expect(gov.scale).toBe(1);
+
+    // A machine that can never hold more than 0.8: the gap between two attempts at 0.85 grows.
+    const weak = new ResolutionGovernor();
+    const attempts: number[] = [];
+    let time = 0;
+    let prev = weak.scale;
+    while (time < 400) {
+      const dt = 1 / (weak.scale > 0.8 + 1e-9 ? 45 : 60);
+      weak.update(dt, true);
+      time += dt;
+      if (weak.scale > prev && weak.scale > 0.8 + 1e-9) attempts.push(time);
+      prev = weak.scale;
+    }
+    expect(attempts.length).toBeGreaterThanOrEqual(4);
+    const gaps = attempts.slice(1).map((t, i) => t - (attempts[i] as number));
+    for (let i = 1; i < gaps.length; i++) expect(gaps[i] as number).toBeGreaterThanOrEqual((gaps[i - 1] as number) - 1e-6);
+    expect(gaps[gaps.length - 1] as number).toBeGreaterThan(GOVERNOR.RETRY_MAX_SECONDS);
+    expect(gaps[gaps.length - 1] as number).toBeLessThan(GOVERNOR.RETRY_MAX_SECONDS + 5);
+  });
+
   it('keeps the scale on the 0.05 grid', () => {
     const gov = new ResolutionGovernor();
     for (const fps of [50, 30, 60, 45, 61, 20, 70]) {

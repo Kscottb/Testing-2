@@ -27,7 +27,7 @@ import type {
   Vec3Like,
 } from '../core/types';
 import { QUALITY } from '../data/quality';
-import { CinematicPath, DeathCamera, VictoryCamera, handheldDrift, makeCameraPose } from './cinematic';
+import { CINEMATIC_FOV, CinematicPath, DeathCamera, VictoryCamera, handheldDrift, makeCameraPose } from './cinematic';
 import { EnvironmentProbe } from './environment';
 import {
   LIGHTNING_POST_MAX,
@@ -67,6 +67,8 @@ const HEART_RATE = 1.35;
 const PROBE_HEIGHT = 12;
 /** The sun can be hidden from the eye by anything closer than this. */
 const SUN_RAY_LENGTH = 160;
+/** Frames between two "does the sun reach the eye" rays (the answer is smoothed over ~0.25 s anyway). */
+const SUN_PROBE_FRAMES = 4;
 
 export function createRenderSystem(ctx: GameContext): RenderSystem {
   let renderer!: THREE.WebGLRenderer;
@@ -131,11 +133,21 @@ export function createRenderSystem(ctx: GameContext): RenderSystem {
   let envUrgent = false;
   /** Draw calls of the frame when the main pass of the world began (= the shadow pass). */
   let shadowMark = -1;
-  /** Shader clock in seconds (wrapped). */
-  let clock = 0;
-  /** Seconds of menu time (handheld drift). */
-  let menuTime = 0;
+  /**
+   * Running clocks. They live in an object, not in closure variables: a fractional number assigned to a
+   * captured variable is boxed anew on every write, a number field is updated in place.
+   */
+  const clocks = {
+    /** Shader clock in seconds (wrapped). */
+    shader: 0.5,
+    /** Seconds of menu time (handheld drift). */
+    menu: 0.5,
+  };
+  clocks.shader = 0;
+  clocks.menu = 0;
   let sunlit = true;
+  /** Frames until the next sun ray. */
+  let sunProbeIn = 0;
 
   let menuPath: CinematicPath | null = null;
   const deathCamera = new DeathCamera();
@@ -155,13 +167,26 @@ export function createRenderSystem(ctx: GameContext): RenderSystem {
   // --- lighting state ---------------------------------------------------------------------------
   /** Publish the drawn look (LightingState is what fx and world match their own visuals to). */
   const syncLighting = (): void => {
+    // Plain field writes throughout (see `clocks`): this runs every frame.
     const look = tod.current;
-    lighting.sunDirection.set(look[L.SUN_DIR] as number, look[L.SUN_DIR + 1] as number, look[L.SUN_DIR + 2] as number);
-    lighting.sunColor.setRGB(look[L.SUN_COLOR] as number, look[L.SUN_COLOR + 1] as number, look[L.SUN_COLOR + 2] as number);
+    const sun = lighting.sunDirection;
+    sun.x = look[L.SUN_DIR] as number;
+    sun.y = look[L.SUN_DIR + 1] as number;
+    sun.z = look[L.SUN_DIR + 2] as number;
+    const sunColor = lighting.sunColor;
+    sunColor.r = look[L.SUN_COLOR] as number;
+    sunColor.g = look[L.SUN_COLOR + 1] as number;
+    sunColor.b = look[L.SUN_COLOR + 2] as number;
     lighting.sunIntensity = (look[L.SUN_INTENSITY] as number) * tod.sunDim;
-    lighting.ambientColor.setRGB(look[L.HEMI_SKY] as number, look[L.HEMI_SKY + 1] as number, look[L.HEMI_SKY + 2] as number);
+    const ambient = lighting.ambientColor;
+    ambient.r = look[L.HEMI_SKY] as number;
+    ambient.g = look[L.HEMI_SKY + 1] as number;
+    ambient.b = look[L.HEMI_SKY + 2] as number;
     lighting.ambientIntensity = look[L.HEMI_INTENSITY] as number;
-    lighting.fogColor.setRGB(look[L.FOG_COLOR] as number, look[L.FOG_COLOR + 1] as number, look[L.FOG_COLOR + 2] as number);
+    const fogColor = lighting.fogColor;
+    fogColor.r = look[L.FOG_COLOR] as number;
+    fogColor.g = look[L.FOG_COLOR + 1] as number;
+    fogColor.b = look[L.FOG_COLOR + 2] as number;
     lighting.fogDensity = look[L.FOG_DENSITY] as number;
     lighting.storm = look[L.STORM] as number;
     lighting.night = look[L.NIGHT] as number;
@@ -211,8 +236,12 @@ export function createRenderSystem(ctx: GameContext): RenderSystem {
   };
 
   // --- cinematic cameras ------------------------------------------------------------------------
-  /** Write ctx.camera (only ever called in menu / gameover / victory without the free camera). */
-  const writeCamera = (position: THREE.Vector3, fov: number, target: THREE.Vector3 | null): void => {
+  /**
+   * Write ctx.camera from `position`, `pose.fov` and either a look-at target or (null) `poseQuaternion`.
+   * Only ever called in menu / gameover / victory without the free camera.
+   */
+  const writeCamera = (position: THREE.Vector3, target: THREE.Vector3 | null): void => {
+    const fov = pose.fov;
     if (!Number.isFinite(position.x + position.y + position.z)) return;
     const camera = ctx.camera;
     camera.position.copy(position);
@@ -237,37 +266,43 @@ export function createRenderSystem(ctx: GameContext): RenderSystem {
   const updateCinematic = (dt: number, mode: GameMode): void => {
     const free = ctx.debug.freeCamera;
     if (mode === 'menu') {
-      menuTime += dt;
+      clocks.menu += dt;
       if (menuPath && menuPath.valid) {
         menuPath.advance(dt);
         if (free) return;
         menuPath.sample(pose);
-        handheldDrift(menuTime, pose.position, pose.target);
-        writeCamera(pose.position, pose.fov, pose.target);
+        handheldDrift(clocks, pose.position, pose.target);
+        writeCamera(pose.position, pose.target);
       } else if (!free) {
         // A world without a camera path still gets a living menu: orbit the middle of the rig.
         const b = ctx.world.bounds;
         const cx = (b.minX + b.maxX) * 0.5;
         const cz = (b.minZ + b.maxZ) * 0.5;
-        const r = Math.max(30, Math.hypot(b.maxX - b.minX, b.maxZ - b.minZ) * 0.55);
-        pose.position.set(cx + Math.sin(menuTime * 0.05) * r, 24, cz + Math.cos(menuTime * 0.05) * r);
-        pose.target.set(cx, 3, cz);
-        writeCamera(pose.position, 55, pose.target);
+        const sx = b.maxX - b.minX;
+        const sz = b.maxZ - b.minZ;
+        const r = Math.max(30, Math.sqrt(sx * sx + sz * sz) * 0.55);
+        pose.position.x = cx + Math.sin(clocks.menu * 0.05) * r;
+        pose.position.y = 24;
+        pose.position.z = cz + Math.cos(clocks.menu * 0.05) * r;
+        pose.target.x = cx;
+        pose.target.y = 3;
+        pose.target.z = cz;
+        pose.fov = CINEMATIC_FOV;
+        writeCamera(pose.position, pose.target);
       }
     } else if (mode === 'gameover') {
-      const fov = deathCamera.update(dt, ctx.player.position, pullIn, posePosition, poseQuaternion);
-      if (!free) writeCamera(posePosition, fov, null);
+      pose.fov = deathCamera.update(dt, ctx.player.position, pullIn, posePosition, poseQuaternion);
+      if (!free) writeCamera(posePosition, null);
     } else if (mode === 'victory') {
-      const arena = ctx.world.bossArena;
-      victoryCamera.update(dt, arena.center, arena.radius, arena.hoverHeight, pose);
-      if (!free) writeCamera(pose.position, pose.fov, pose.target);
+      victoryCamera.update(dt, ctx.world.bossArena, pose);
+      if (!free) writeCamera(pose.position, pose.target);
     }
   };
 
   const onMode = (mode: GameMode): void => {
     governor.disturb();
     if (mode === 'menu') {
-      menuTime = 0;
+      clocks.menu = 0;
       if (menuPath) menuPath.restart();
     } else if (mode === 'gameover') {
       deathCamera.begin(ctx.camera.position, ctx.camera.quaternion, ctx.camera.fov, ctx.player.yaw);
@@ -286,6 +321,42 @@ export function createRenderSystem(ctx: GameContext): RenderSystem {
   };
 
   const flashCap = (): number => (ctx.settings.data.reduceFlashes ? SCREEN_FLASH_MAX_REDUCED : 1);
+
+  /** One frame of real time: blend, impulses, lightning, governor, cinematic camera. `dt` >= 0. */
+  const advance = (dt: number): void => {
+    const mode = ctx.game.mode;
+    clocks.shader = (clocks.shader + dt) % 3600;
+
+    if (tod.update(dt)) envDirty = true;
+    flash.update(dt);
+    decayPost(postParams, dt);
+    if (sky) sky.update(dt);
+
+    // Does the key light reach the player's eye? (The first-person layer has no shadows of its own.)
+    if ((mode === 'playing' || mode === 'paused') && ctx.player.alive) {
+      if (--sunProbeIn <= 0) {
+        sunProbeIn = SUN_PROBE_FRAMES;
+        const look = tod.current;
+        sunRay.x = look[L.SUN_DIR] as number;
+        sunRay.y = look[L.SUN_DIR + 1] as number;
+        sunRay.z = look[L.SUN_DIR + 2] as number;
+        sunlit = sunRay.y <= 0.02 || !ctx.collision.raycast(ctx.player.eye, sunRay, SUN_RAY_LENGTH, COL.SIGHT, rayHit);
+      }
+    } else {
+      sunlit = true;
+      sunProbeIn = 0;
+    }
+    if (lights) lights.update(dt, sunlit);
+
+    // Dynamic resolution: the governor owns one number; the targets keep their size.
+    const governed = !ctx.testMode && ctx.settings.data.dynamicResolution;
+    // Frames a browser still hands out to a hidden page are throttled: they are no frame rate.
+    if (governed && typeof document !== 'undefined' && document.visibilityState === 'hidden') governor.disturb();
+    if (governor.update(dt, governed) && post) post.setScale(governor.scale);
+
+    updateCinematic(dt, mode);
+    syncLighting();
+  };
 
   const system: RenderSystem = {
     get renderer() {
@@ -369,7 +440,7 @@ export function createRenderSystem(ctx: GameContext): RenderSystem {
       applySize(ctx.canvas.clientWidth, ctx.canvas.clientHeight);
       tod.set('dusk', 0);
       syncLighting();
-      sky.apply(tod.current, tod.sunDim, flash, ctx.world.bossArena.center);
+      sky.apply(tod, flash, ctx.world.bossArena.center);
       probe.renderAll();
       envDirty = false;
       envUrgent = false;
@@ -396,38 +467,16 @@ export function createRenderSystem(ctx: GameContext): RenderSystem {
       flash.cancel();
       if (lights) lights.reset();
       sunlit = true;
+      sunProbeIn = 0;
       system.setTimeOfDay('dusk', 0);
       syncLighting();
     },
 
     update(realDt: number): void {
-      const dt = realDt > 0 && Number.isFinite(realDt) ? realDt : 0;
-      const mode = ctx.game.mode;
-      clock = (clock + dt) % 3600;
-
-      if (tod.update(dt)) envDirty = true;
-      flash.update(dt);
-      decayPost(postParams, dt);
-      if (sky) sky.update(dt);
-
-      // Does the key light reach the player's eye? (The first-person layer has no shadows of its own.)
-      if ((mode === 'playing' || mode === 'paused') && ctx.player.alive) {
-        const look = tod.current;
-        sunRay.set(look[L.SUN_DIR] as number, look[L.SUN_DIR + 1] as number, look[L.SUN_DIR + 2] as number);
-        sunlit = sunRay.y <= 0.02 || !ctx.collision.raycast(ctx.player.eye, sunRay, SUN_RAY_LENGTH, COL.SIGHT, rayHit);
-      } else {
-        sunlit = true;
-      }
-      if (lights) lights.update(dt, sunlit);
-
-      // Dynamic resolution: the governor owns one number; the targets keep their size.
-      const governed = !ctx.testMode && ctx.settings.data.dynamicResolution;
-      // Frames a browser still hands out to a hidden page are throttled: they are no frame rate.
-      if (governed && typeof document !== 'undefined' && document.visibilityState === 'hidden') governor.disturb();
-      if (governor.update(dt, governed) && post) post.setScale(governor.scale);
-
-      updateCinematic(dt, mode);
-      syncLighting();
+      // The delta is handed on exactly as it arrived, or as the constant 0: a sanitised copy would be a
+      // new fractional number, boxed again at every call that takes it.
+      if (realDt > 0 && Number.isFinite(realDt)) advance(realDt);
+      else advance(0);
     },
 
     render(): void {
@@ -453,12 +502,14 @@ export function createRenderSystem(ctx: GameContext): RenderSystem {
       const camera = ctx.camera;
 
       // --- lights, sky, fog, reflections: everything is read at draw time ---
-      lights.apply(look, tod.sunDim, boost, camera);
-      const floorY = playing ? ctx.player.position.y : 0;
-      lights.aimShadow(look, camera, Number.isFinite(floorY) ? floorY : 0, !playing || ctx.debug.freeCamera);
-      sky.apply(look, tod.sunDim, flash, ctx.world.bossArena.center);
-      fog.color.setRGB(look[L.FOG_COLOR] as number, look[L.FOG_COLOR + 1] as number, look[L.FOG_COLOR + 2] as number);
-      fog.color.lerp(fogFlash, clamp01(boost * FLASH_FOG));
+      lights.apply(tod, flash, camera);
+      lights.aimShadow(look, camera, playing ? ctx.player.position : null, !playing || ctx.debug.freeCamera);
+      sky.apply(tod, flash, ctx.world.bossArena.center);
+      const toFlash = clamp01(boost * FLASH_FOG);
+      const fogColor = fog.color;
+      fogColor.r = (look[L.FOG_COLOR] as number) + (fogFlash.r - (look[L.FOG_COLOR] as number)) * toFlash;
+      fogColor.g = (look[L.FOG_COLOR + 1] as number) + (fogFlash.g - (look[L.FOG_COLOR + 1] as number)) * toFlash;
+      fogColor.b = (look[L.FOG_COLOR + 2] as number) + (fogFlash.b - (look[L.FOG_COLOR + 2] as number)) * toFlash;
       fog.density = look[L.FOG_DENSITY] as number;
       const environment = (look[L.ENV] as number) * (1 + boost * FLASH_ENV);
       ctx.scene.environmentIntensity = environment;
@@ -503,7 +554,7 @@ export function createRenderSystem(ctx: GameContext): RenderSystem {
       const dash = clamp01(postParams.dashBlur);
       const low = clamp01(postParams.lowHealth);
       const damage = clamp01(postParams.damageFlash);
-      frame.time = clock;
+      frame.time = clocks.shader;
       frame.exposure = (look[L.EXPOSURE] as number) * clamp(Number.isFinite(postParams.exposure) ? postParams.exposure : 1, 0, 16);
       frame.bloom = params.bloom ? (look[L.BLOOM] as number) : 0;
       frame.contrast = (look[L.CONTRAST] as number) * (1 + 0.12 * overclock);
@@ -511,8 +562,12 @@ export function createRenderSystem(ctx: GameContext): RenderSystem {
         (look[L.SATURATION] as number) *
         clamp(Number.isFinite(postParams.saturation) ? postParams.saturation : 1, 0, 2) *
         (1 - 0.15 * overclock);
-      frame.tint.set(look[L.TINT] as number, look[L.TINT + 1] as number, look[L.TINT + 2] as number);
-      frame.shadowTint.set(look[L.SHADOW_TINT] as number, look[L.SHADOW_TINT + 1] as number, look[L.SHADOW_TINT + 2] as number);
+      frame.tint.x = look[L.TINT] as number;
+      frame.tint.y = look[L.TINT + 1] as number;
+      frame.tint.z = look[L.TINT + 2] as number;
+      frame.shadowTint.x = look[L.SHADOW_TINT] as number;
+      frame.shadowTint.y = look[L.SHADOW_TINT + 1] as number;
+      frame.shadowTint.z = look[L.SHADOW_TINT + 2] as number;
       frame.vignette = film ? (look[L.VIGNETTE] as number) : 0;
       frame.chromatic =
         (film ? FILM_CHROMATIC : 0) + 0.022 * clamp01(postParams.chromaticBoost) + 0.006 * overclock + 0.008 * dash + 0.006 * damage;

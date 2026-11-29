@@ -89,6 +89,9 @@ export interface PadState {
   flash: number;
 }
 
+const SPAWN_KINDS: readonly SpawnKind[] = ['ground', 'air', 'heavy'];
+const NO_SPAWNS: readonly SpawnPoint[] = Object.freeze([]);
+
 const DEAD_LOOP: LoopHandle = Object.freeze({
   active: false,
   setPosition(): void {},
@@ -134,7 +137,8 @@ export class WorldLogic {
   private readonly ctx: GameContext;
   private level: LevelData | null = null;
   private readonly spawns: SpawnPoint[] = [];
-  private readonly spawnLists = new Map<string, SpawnPoint[]>();
+  /** Cached filter results, indexed by (zone slot * 4 + kind slot); slot 0 = any. */
+  private readonly spawnLists: SpawnPoint[][] = [];
   private readonly minimapRects: MinimapData['rects'][number][] = [];
   /** Boxes that can be a floor for groundHeightAt (block the player and shots, not a gate). */
   private floorBoxes: CollisionBox[] = [];
@@ -185,15 +189,13 @@ export class WorldLogic {
       this.zones.push({ id, name: ZONE_NAMES[id], aabb, center, index, unlocked: index === 0 });
     });
     level.spawns.forEach((s, id) => this.spawns.push({ id, position: new THREE.Vector3(s.x, s.y, s.z), zone: s.zone, kind: s.kind }));
-    const kinds: readonly (SpawnKind | undefined)[] = [undefined, 'ground', 'air', 'heavy'];
-    for (const zone of [undefined, ...ZONE_IDS]) {
-      for (const kind of kinds) {
-        this.spawnLists.set(
-          `${zone ?? '*'}/${kind ?? '*'}`,
-          this.spawns.filter((s) => (!zone || s.zone === zone) && (!kind || s.kind === kind)),
-        );
-      }
-    }
+    const zones: readonly (ZoneId | undefined)[] = [undefined, ...ZONE_IDS];
+    const kinds: readonly (SpawnKind | undefined)[] = [undefined, ...SPAWN_KINDS];
+    zones.forEach((zone, zi) => {
+      kinds.forEach((kind, ki) => {
+        this.spawnLists[zi * 4 + ki] = this.spawns.filter((s) => (!zone || s.zone === zone) && (!kind || s.kind === kind));
+      });
+    });
     level.dropPads.forEach((d, id) => this.dropPads.push({ id, position: new THREE.Vector3(d.x, d.y, d.z), zone: d.zone }));
     for (const desc of level.gates) {
       const info: Mutable<GateInfo> = {
@@ -237,7 +239,11 @@ export class WorldLogic {
   }
 
   spawnPoints(zone?: ZoneId, kind?: SpawnKind): readonly SpawnPoint[] {
-    return this.spawnLists.get(`${zone ?? '*'}/${kind ?? '*'}`) ?? [];
+    // Allocation-free: the director may ask every frame while a wave is arriving.
+    const zi = zone === undefined ? 0 : ZONE_IDS.indexOf(zone) + 1;
+    const ki = kind === undefined ? 0 : SPAWN_KINDS.indexOf(kind) + 1;
+    if ((zone !== undefined && zi === 0) || (kind !== undefined && ki === 0)) return NO_SPAWNS;
+    return this.spawnLists[zi * 4 + ki] ?? NO_SPAWNS;
   }
 
   zoneAt(x: number, z: number): ZoneId | null {
@@ -366,7 +372,7 @@ export class WorldLogic {
     }
     this.zones.length = 0;
     this.spawns.length = 0;
-    this.spawnLists.clear();
+    this.spawnLists.length = 0;
     this.dropPads.length = 0;
     this.gates.length = 0;
     this.jumpPads.length = 0;

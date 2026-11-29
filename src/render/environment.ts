@@ -24,8 +24,8 @@ in vec3 vDir;
 out vec4 fragColor;
 
 uniform samplerCube uEnv;
-uniform float uRoughness;
-uniform float uLodBias;
+// x: roughness of the level being filtered, y: bias of the source mip level
+uniform vec2 uFilter;
 
 const uint SAMPLES = ${SAMPLES}u;
 
@@ -40,11 +40,11 @@ float radicalInverse(uint bits) {
 
 void main() {
   vec3 N = normalize(vDir);
-  if (uRoughness < 0.001) {
+  if (uFilter.x < 0.001) {
     fragColor = vec4(textureLod(uEnv, N, 0.0).rgb, 1.0);
     return;
   }
-  float alpha = uRoughness * uRoughness;
+  float alpha = uFilter.x * uFilter.x;
   float alpha2 = alpha * alpha;
   vec3 up = abs(N.z) < 0.999 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0);
   vec3 T = normalize(cross(up, N));
@@ -60,7 +60,7 @@ void main() {
       float phi = 6.28318530718 * xi.y;
       float sinTheta = 2.0 * alpha * sqrt(xi.x * (1.0 - xi.x)) * invQ;
       vec3 Ldir = N * NdotL + (T * cos(phi) + B * sin(phi)) * sinTheta;
-      float lod = max(log2(alpha2 * invQ) + uLodBias, 0.0);
+      float lod = max(log2(alpha2 * invQ) + uFilter.y, 0.0);
       sum += textureLod(uEnv, Ldir, lod).rgb * NdotL;
       weight += NdotL;
     }
@@ -86,6 +86,9 @@ export class EnvironmentProbe {
   private readonly prefilter: THREE.RawShaderMaterial;
   private readonly uniforms: Uniforms;
   private readonly maxLod = Math.log2(SIZE) - LOD_MIN;
+  /** Per mip level: the roughness it is filtered for and the bias of the source mip level. */
+  private readonly levelRoughness: Float64Array;
+  private readonly levelBias: Float64Array;
 
   constructor(
     private readonly renderer: THREE.WebGLRenderer,
@@ -129,9 +132,18 @@ export class EnvironmentProbe {
     this.uniforms = {
       ...directionUniforms(),
       uEnv: { value: this.source.texture },
-      uRoughness: { value: 0 },
-      uLodBias: { value: 0 },
+      uFilter: { value: new THREE.Vector2() },
     };
+    this.levelRoughness = new Float64Array(this.maxLod + 1);
+    this.levelBias = new Float64Array(this.maxLod + 1);
+    for (let lod = 0; lod <= this.maxLod; lod++) {
+      const roughness = lodToRoughness(lod, this.maxLod);
+      this.levelRoughness[lod] = roughness;
+      // For V = N the pdf is D / 4: pick the source mip whose texel covers 1 / (samples * pdf), biased
+      // half a level toward blur against sampling noise (the formula of three's own generator).
+      this.levelBias[lod] =
+        roughness > 0 ? Math.log2(SIZE) + 0.5 * Math.log2(6 / (SAMPLES * Math.pow(roughness, 4))) + 0.5 : 0;
+    }
     this.prefilter = makeRawMaterial('render.prefilter', DIRECTION_VERTEX, PREFILTER_FRAGMENT, this.uniforms);
     screen.compile(this.prefilter);
   }
@@ -185,12 +197,9 @@ export class EnvironmentProbe {
 
   private filterLevel(lod: number): void {
     const renderer = this.renderer;
-    const roughness = lodToRoughness(lod, this.maxLod);
-    (this.uniforms.uRoughness as THREE.IUniform<number>).value = roughness;
-    // For V = N the pdf is D / 4: pick the source mip whose texel covers 1 / (samples * pdf), biased
-    // half a level toward blur against sampling noise (the formula of three's own generator).
-    (this.uniforms.uLodBias as THREE.IUniform<number>).value =
-      roughness > 0 ? Math.log2(SIZE) + 0.5 * Math.log2(6 / (SAMPLES * Math.pow(roughness, 4))) + 0.5 : 0;
+    const filter = (this.uniforms.uFilter as THREE.IUniform<THREE.Vector2>).value;
+    filter.x = this.levelRoughness[lod] as number;
+    filter.y = this.levelBias[lod] as number;
     const size = SIZE >> lod;
     const mesh = this.screen.mesh;
     mesh.material = this.prefilter;

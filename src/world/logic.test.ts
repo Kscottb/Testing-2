@@ -5,6 +5,7 @@
 import * as THREE from 'three';
 import { describe, expect, it, vi } from 'vitest';
 import { COL, ZONE_IDS } from '../core/constants';
+import type { SpawnKind, ZoneId } from '../core/types';
 import { ALLOC_LIMIT_BYTES, WARM_UP_CALLS, boxOneNumberPerCall, bytesPerCall } from '../physics/heapmeter';
 import { solvePadArc } from './arcs';
 import { KILL_Y } from './defs';
@@ -57,6 +58,9 @@ describe('world data', () => {
       expect(logic.spawnPoints(zone).every((s) => s.zone === zone)).toBe(true);
     }
     expect(logic.spawnPoints(undefined, 'air').every((s) => s.kind === 'air')).toBe(true);
+    // Unknown filters give an empty list, never the unfiltered one.
+    expect(logic.spawnPoints('moon' as ZoneId)).toEqual([]);
+    expect(logic.spawnPoints('deck', 'orbital' as SpawnKind)).toEqual([]);
     const total = ZONE_IDS.reduce((sum, zone) => sum + logic.spawnPoints(zone).length, 0);
     expect(total).toBe(all.length);
   });
@@ -630,6 +634,36 @@ describe('robustness', () => {
       expect(h.collision.lineOfSight(from, to, COL.ENEMY)).toBe(false);
       expect(h.collision.lineOfSight(from, to, COL.PROJECTILE)).toBe(false);
     }
+  });
+
+  it('builds the same world again after a dispose', () => {
+    const h = createWorldHarness();
+    const describeWorld = (): string =>
+      JSON.stringify([
+        h.logic.zones.map((z) => [z.id, z.unlocked, z.center.toArray()]),
+        h.logic.gates.map((g) => [g.id, g.open, g.position.toArray()]),
+        h.logic.jumpPads.map((p) => [p.id, p.velocity.toArray(), p.target.toArray()]),
+        h.logic.hazards.map((z) => [z.kind, z.active, z.dps]),
+        h.logic.spawnPoints().map((p) => [p.id, p.kind, p.zone, p.position.toArray()]),
+        h.logic.dropPads.map((d) => [d.id, d.zone, d.position.toArray()]),
+        h.logic.minimap.rects.length,
+        h.logic.cinematicPath.length,
+        h.logic.gateStates.length,
+        h.logic.hazardStates.length,
+        h.logic.padStates.length,
+      ]);
+    const first = describeWorld();
+    h.logic.unlockZone('refinery');
+    h.step(2);
+    h.logic.dispose();
+    h.logic.build(h.level);
+    h.logic.reset();
+    expect(describeWorld()).toBe(first);
+    // And it runs: the rules work on the rebuilt lists.
+    h.player.position.set(2.5, -1, 0);
+    h.damage.length = 0;
+    h.step(0.6);
+    expect(h.damage.length).toBeGreaterThan(0);
   });
 
   it('empties its lists on dispose', () => {

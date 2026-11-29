@@ -1,66 +1,291 @@
-// STUB: replaced by the render team
+/**
+ * RENDER — everything between the scene graph and the pixels: renderer, sky, sun + hemisphere, time of
+ * day, image-based lighting, the post chain, quality presets, dynamic resolution, the first-person
+ * composite and the cinematic cameras. See RenderSystem in core/types.ts.
+ *
+ * Frame: update(realDt) advances state (blend, impulses, governor, cinematic camera); render() reads
+ * every input at draw time and draws world -> first-person layer -> bloom -> final pass -> FXAA.
+ */
 import * as THREE from 'three';
+import { COL, QUALITY_SETTINGS } from '../core/constants';
+import { makeRayHit } from '../core/make';
+import { clamp, clamp01 } from '../core/math';
+import { PALETTE } from '../core/palette';
+import type {
+  GameContext,
+  GameMode,
+  LightingState,
+  PostFxParams,
+  QualityParams,
+  QualityPreset,
+  QualitySetting,
+  RenderStats,
+  RenderSystem,
+  ScreenPoint,
+  TimeOfDayId,
+  Unsubscribe,
+  Vec3Like,
+} from '../core/types';
 import { QUALITY } from '../data/quality';
-import { TIME_OF_DAY } from '../data/timeOfDay';
-import { damp } from '../core/math';
-import type { GameContext, LightingState, PostFxParams, QualityPreset, QualitySetting, RenderStats, RenderSystem, ScreenPoint, TimeOfDayId, Vec3Like } from '../core/types';
+import { CinematicPath, DeathCamera, VictoryCamera, handheldDrift, makeCameraPose } from './cinematic';
+import { EnvironmentProbe } from './environment';
+import {
+  LIGHTNING_POST_MAX,
+  LIGHTNING_POST_MAX_REDUCED,
+  LightningFlash,
+  POST_DEFAULTS,
+  SCREEN_FLASH_MAX_REDUCED,
+  applyScreenFlash,
+  decayPost,
+  resetPost,
+} from './flash';
+import { ResolutionGovernor } from './governor';
+import { ScreenPass, pickHdrType } from './gpu';
+import { LightRig } from './lights';
+import { L } from './looks';
+import { PostChain } from './post';
+import { projectToScreen, viewPointToWorld } from './projection';
+import { drawingPixelRatio, readDeviceInfo, resolveAutoQuality } from './quality';
+import type { DeviceInfo } from './quality';
+import { Sky } from './sky';
+import { TimeOfDayBlend } from './timeOfDay';
+import { uploadTextures } from './warm';
 
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };
-const POST_DEFAULTS: PostFxParams = { damageFlash: 0, shieldFlash: 0, flash: 0, flashColor: 0xffffff, chromaticBoost: 0, lowHealth: 0, overclock: 0, dashBlur: 0, adsVignette: 0, saturation: 1, exposure: 1 };
 
-/** Gray-box renderer: forward pass for the world, cleared depth, then the first-person layer. No post. */
+/** Share of a strike's intensity that reaches the post flash (the contract caps the result). */
+const LIGHTNING_POST_SHARE = 0.25;
+/** Decorative film effects (only with QualityParams.filmEffects). */
+const FILM_CHROMATIC = 0.0032;
+const FILM_GRAIN = 0.035;
+/** Fog and reflections answer a lightning flash this strongly. */
+const FLASH_FOG = 0.22;
+const FLASH_ENV = 1.4;
+/** Low-health heartbeat in beats per second. */
+const HEART_RATE = 1.35;
+/** Height of the environment probe above the middle of the rig. */
+const PROBE_HEIGHT = 12;
+/** The sun can be hidden from the eye by anything closer than this. */
+const SUN_RAY_LENGTH = 160;
+
 export function createRenderSystem(ctx: GameContext): RenderSystem {
   let renderer!: THREE.WebGLRenderer;
-  let quality: QualityPreset = 'high';
-  let qualityIsAuto = true;
-  let timeOfDay: TimeOfDayId = 'dusk';
-  let width = 1;
-  let height = 1;
-  let orbit = 0;
-  const post: PostFxParams = { ...POST_DEFAULTS };
-  const stats: RenderStats = { drawCalls: 0, shadowCalls: 0, postCalls: 0, triangles: 0, geometries: 0, textures: 0, programs: 0, pixelRatio: 1, renderMs: 0 };
-  const lighting: Mutable<LightingState> = { sunDirection: new THREE.Vector3(0.4, 0.6, 0.5).normalize(), sunColor: new THREE.Color(), sunIntensity: 3, ambientColor: new THREE.Color(), ambientIntensity: 1, fogColor: new THREE.Color(), fogDensity: 0.003, storm: 0, night: 0, flash: 0 };
+  let screen: ScreenPass | null = null;
+  let sky: Sky | null = null;
+  let probe: EnvironmentProbe | null = null;
+  let lights: LightRig | null = null;
+  let post: PostChain | null = null;
+  let fog: THREE.FogExp2 | null = null;
+  let device: DeviceInfo = { coarsePointer: false, screenMin: 1080, gpu: '' };
+  let maxTargetSize = 4096;
+
   // One root per scene, named after the system.
   const root = new THREE.Group();
+  root.name = 'render';
   const viewRoot = new THREE.Group();
-  root.name = viewRoot.name = 'render';
-  const sun = new THREE.DirectionalLight(0xffffff, 3);
-  const hemi = new THREE.HemisphereLight(0xffffff, 0x222222, 1);
-  const viewSun = new THREE.DirectionalLight(0xffffff, 2.5);
-  const viewHemi = new THREE.HemisphereLight(0xffffff, 0x333333, 1.2);
-  const projected = new THREE.Vector3();
-  const background = new THREE.Color();
+  viewRoot.name = 'render';
 
-  /** 'auto' -> a preset from the device (see RenderSystem QUALITY). */
-  const resolveAuto = (): QualityPreset => {
-    if (matchMedia('(pointer: coarse)').matches) return Math.min(screen.width, screen.height) < 800 ? 'low' : 'medium';
-    const gl = renderer.getContext();
-    const info = gl.getExtension('WEBGL_debug_renderer_info');
-    const gpu = info ? String(gl.getParameter(info.UNMASKED_RENDERER_WEBGL)) : '';
-    return /SwiftShader|llvmpipe|Intel|Iris|UHD|Mali|Adreno|PowerVR/i.test(gpu) ? 'medium' : 'high';
+  const tod = new TimeOfDayBlend();
+  const flash = new LightningFlash();
+  const governor = new ResolutionGovernor();
+  const postParams: PostFxParams = { ...POST_DEFAULTS };
+  const stats: RenderStats = {
+    drawCalls: 0,
+    shadowCalls: 0,
+    postCalls: 0,
+    triangles: 0,
+    geometries: 0,
+    textures: 0,
+    programs: 0,
+    pixelRatio: 1,
+    renderMs: 0,
+  };
+  const lighting: Mutable<LightingState> = {
+    sunDirection: new THREE.Vector3(0, 1, 0),
+    sunColor: new THREE.Color(1, 1, 1),
+    sunIntensity: 1,
+    ambientColor: new THREE.Color(1, 1, 1),
+    ambientIntensity: 1,
+    fogColor: new THREE.Color(0, 0, 0),
+    fogDensity: 0,
+    storm: 0,
+    night: 0,
+    flash: 0,
   };
 
-  const applyTimeOfDay = (): void => {
-    const def = TIME_OF_DAY[timeOfDay];
-    lighting.sunColor.setHex(def.sunColor);
-    lighting.sunIntensity = def.sunIntensity;
-    lighting.ambientColor.setHex(def.ambientSky);
-    lighting.ambientIntensity = def.ambientIntensity;
-    lighting.fogColor.setHex(def.fogColor);
-    lighting.fogDensity = def.fogDensity;
-    lighting.storm = def.storm;
-    lighting.night = def.night;
-    const el = (def.sunElevation * Math.PI) / 180;
-    const az = (def.sunAzimuth * Math.PI) / 180;
-    lighting.sunDirection.set(Math.sin(az) * Math.cos(el), Math.sin(el), -Math.cos(az) * Math.cos(el));
-    sun.color.copy(lighting.sunColor);
-    sun.intensity = def.sunIntensity;
-    sun.position.copy(lighting.sunDirection).multiplyScalar(100);
-    hemi.color.setHex(def.ambientSky);
-    hemi.groundColor.setHex(def.ambientGround);
-    hemi.intensity = def.ambientIntensity * 2;
-    background.setHex(def.fogColor).multiplyScalar(0.5);
+  let quality: QualityPreset = 'high';
+  let qualityIsAuto = true;
+  let params: Readonly<QualityParams> = QUALITY.high;
+  let width = 1;
+  let height = 1;
+  let pixelRatio = 1;
+  let bufferWidth = 1;
+  let bufferHeight = 1;
+
+  let contextLost = false;
+  /** A lost context came back: refill what only we can refill, at the next draw. */
+  let restorePending = false;
+  /** The look changed since the environment was captured: refresh it in slices. */
+  let envDirty = false;
+  /** The look jumped: refresh the whole environment before the next draw. */
+  let envUrgent = false;
+  /** Draw calls of the frame when the main pass of the world began (= the shadow pass). */
+  let shadowMark = -1;
+  /** Shader clock in seconds (wrapped). */
+  let clock = 0;
+  /** Seconds of menu time (handheld drift). */
+  let menuTime = 0;
+  let sunlit = true;
+
+  let menuPath: CinematicPath | null = null;
+  const deathCamera = new DeathCamera();
+  const victoryCamera = new VictoryCamera();
+  const pose = makeCameraPose();
+  const poseQuaternion = new THREE.Quaternion();
+  const posePosition = new THREE.Vector3();
+  const rayHit = makeRayHit();
+  const sunRay = new THREE.Vector3();
+  const drawingSize = new THREE.Vector2();
+  const rotationOnly = new THREE.Matrix4();
+  const fogFlash = new THREE.Color(PALETTE.lightning);
+  const unsubscribe: Unsubscribe[] = [];
+  const timeOfDayEvent = { id: 'dusk' as TimeOfDayId, prev: 'dusk' as TimeOfDayId, seconds: 0 };
+  const qualityEvent = { preset: 'high' as QualityPreset, params: QUALITY.high as Readonly<QualityParams> };
+
+  // --- lighting state ---------------------------------------------------------------------------
+  /** Publish the drawn look (LightingState is what fx and world match their own visuals to). */
+  const syncLighting = (): void => {
+    const look = tod.current;
+    lighting.sunDirection.set(look[L.SUN_DIR] as number, look[L.SUN_DIR + 1] as number, look[L.SUN_DIR + 2] as number);
+    lighting.sunColor.setRGB(look[L.SUN_COLOR] as number, look[L.SUN_COLOR + 1] as number, look[L.SUN_COLOR + 2] as number);
+    lighting.sunIntensity = (look[L.SUN_INTENSITY] as number) * tod.sunDim;
+    lighting.ambientColor.setRGB(look[L.HEMI_SKY] as number, look[L.HEMI_SKY + 1] as number, look[L.HEMI_SKY + 2] as number);
+    lighting.ambientIntensity = look[L.HEMI_INTENSITY] as number;
+    lighting.fogColor.setRGB(look[L.FOG_COLOR] as number, look[L.FOG_COLOR + 1] as number, look[L.FOG_COLOR + 2] as number);
+    lighting.fogDensity = look[L.FOG_DENSITY] as number;
+    lighting.storm = look[L.STORM] as number;
+    lighting.night = look[L.NIGHT] as number;
+    lighting.flash = flash.value;
   };
+
+  // --- quality + size ---------------------------------------------------------------------------
+  /** Take a setting into use (no event, no shader work: setQuality adds those). */
+  const applyPreset = (setting: QualitySetting): void => {
+    qualityIsAuto = setting === 'auto';
+    quality = setting === 'auto' ? resolveAutoQuality(device) : setting;
+    params = QUALITY[quality];
+    renderer.shadowMap.enabled = params.shadows;
+    if (lights) {
+      lights.setQuality(params);
+      if (!params.shadows && lights.sun.shadow.map) {
+        // Presets without shadows give the shadow map back.
+        lights.sun.shadow.map.dispose();
+        lights.sun.shadow.map = null;
+      }
+    }
+  };
+
+  /** Size the drawing buffer, the targets and both camera aspects for a canvas of w x h CSS pixels. */
+  const applySize = (w: number, h: number): void => {
+    width = Math.max(1, Math.floor(Number.isFinite(w) ? w : 1));
+    height = Math.max(1, Math.floor(Number.isFinite(h) ? h : 1));
+    const deviceRatio = typeof window !== 'undefined' && window.devicePixelRatio > 0 ? window.devicePixelRatio : 1;
+    pixelRatio = drawingPixelRatio(width, height, deviceRatio, params, maxTargetSize);
+    renderer.setPixelRatio(pixelRatio);
+    renderer.setSize(width, height, false);
+    renderer.getDrawingBufferSize(drawingSize);
+    bufferWidth = Math.max(1, Math.floor(drawingSize.x));
+    bufferHeight = Math.max(1, Math.floor(drawingSize.y));
+    if (post) {
+      post.setSize(bufferWidth, bufferHeight, params.bloom);
+      post.setScale(governor.scale);
+    }
+    const aspect = width / height;
+    for (const camera of [ctx.camera, ctx.viewCamera]) {
+      if (camera.aspect !== aspect) {
+        camera.aspect = aspect;
+        camera.updateProjectionMatrix();
+      }
+    }
+    governor.disturb();
+  };
+
+  // --- cinematic cameras ------------------------------------------------------------------------
+  /** Write ctx.camera (only ever called in menu / gameover / victory without the free camera). */
+  const writeCamera = (position: THREE.Vector3, fov: number, target: THREE.Vector3 | null): void => {
+    if (!Number.isFinite(position.x + position.y + position.z)) return;
+    const camera = ctx.camera;
+    camera.position.copy(position);
+    if (target) {
+      if (!Number.isFinite(target.x + target.y + target.z) || target.distanceToSquared(position) < 1e-8) return;
+      camera.up.set(0, 1, 0);
+      camera.lookAt(target);
+    } else {
+      camera.quaternion.copy(poseQuaternion);
+    }
+    if (Number.isFinite(fov) && fov > 1 && Math.abs(camera.fov - fov) > 1e-4) {
+      camera.fov = fov;
+      camera.updateProjectionMatrix();
+    }
+    camera.updateMatrixWorld();
+  };
+
+  /** How far a camera boom may extend from `from` along `dir` before it meets the rig. */
+  const pullIn = (from: THREE.Vector3, dir: THREE.Vector3, distance: number): number =>
+    ctx.collision.raycast(from, dir, distance, COL.SIGHT, rayHit) ? rayHit.distance : Infinity;
+
+  const updateCinematic = (dt: number, mode: GameMode): void => {
+    const free = ctx.debug.freeCamera;
+    if (mode === 'menu') {
+      menuTime += dt;
+      if (menuPath && menuPath.valid) {
+        menuPath.advance(dt);
+        if (free) return;
+        menuPath.sample(pose);
+        handheldDrift(menuTime, pose.position, pose.target);
+        writeCamera(pose.position, pose.fov, pose.target);
+      } else if (!free) {
+        // A world without a camera path still gets a living menu: orbit the middle of the rig.
+        const b = ctx.world.bounds;
+        const cx = (b.minX + b.maxX) * 0.5;
+        const cz = (b.minZ + b.maxZ) * 0.5;
+        const r = Math.max(30, Math.hypot(b.maxX - b.minX, b.maxZ - b.minZ) * 0.55);
+        pose.position.set(cx + Math.sin(menuTime * 0.05) * r, 24, cz + Math.cos(menuTime * 0.05) * r);
+        pose.target.set(cx, 3, cz);
+        writeCamera(pose.position, 55, pose.target);
+      }
+    } else if (mode === 'gameover') {
+      const fov = deathCamera.update(dt, ctx.player.position, pullIn, posePosition, poseQuaternion);
+      if (!free) writeCamera(posePosition, fov, null);
+    } else if (mode === 'victory') {
+      const arena = ctx.world.bossArena;
+      victoryCamera.update(dt, arena.center, arena.radius, arena.hoverHeight, pose);
+      if (!free) writeCamera(pose.position, pose.fov, pose.target);
+    }
+  };
+
+  const onMode = (mode: GameMode): void => {
+    governor.disturb();
+    if (mode === 'menu') {
+      menuTime = 0;
+      if (menuPath) menuPath.restart();
+    } else if (mode === 'gameover') {
+      deathCamera.begin(ctx.camera.position, ctx.camera.quaternion, ctx.camera.fov, ctx.player.yaw);
+    } else if (mode === 'victory') {
+      victoryCamera.begin(ctx.camera.position, ctx.world.bossArena.center);
+    }
+  };
+
+  // --- context loss -----------------------------------------------------------------------------
+  const onContextLost = (): void => {
+    contextLost = true;
+  };
+  const onContextRestored = (): void => {
+    contextLost = false;
+    restorePending = true;
+  };
+
+  const flashCap = (): number => (ctx.settings.data.reduceFlashes ? SCREEN_FLASH_MAX_REDUCED : 1);
 
   const system: RenderSystem = {
     get renderer() {
@@ -79,131 +304,350 @@ export function createRenderSystem(ctx: GameContext): RenderSystem {
       return qualityIsAuto;
     },
     get qualityParams() {
-      return QUALITY[quality];
+      return params;
     },
-    resolutionScale: 1,
-    post,
+    get resolutionScale() {
+      return governor.scale;
+    },
+    post: postParams,
     get timeOfDay() {
-      return timeOfDay;
+      return tod.target;
     },
     lighting,
     stats,
+
     init(): void {
-      renderer = new THREE.WebGLRenderer({ canvas: ctx.canvas, antialias: true, powerPreference: 'high-performance' });
+      renderer = new THREE.WebGLRenderer({
+        canvas: ctx.canvas,
+        antialias: false,
+        alpha: false,
+        depth: false,
+        stencil: false,
+        powerPreference: 'high-performance',
+      });
+      // Everything is drawn in linear scene-referred colour; the final pass alone tone-maps and encodes.
+      renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
+      renderer.toneMapping = THREE.NoToneMapping;
       renderer.autoClear = false;
       renderer.info.autoReset = false;
-      ctx.scene.background = background;
-      root.add(sun, hemi);
+      renderer.setClearColor(0x000000, 1);
+      renderer.shadowMap.type = THREE.PCFShadowMap;
+      maxTargetSize = Math.max(256, Math.min(renderer.capabilities.maxTextureSize, 8192));
+      device = readDeviceInfo(renderer.getContext());
+      const hdrType = pickHdrType(renderer);
+
+      applyPreset(ctx.settings.data.quality);
+
+      screen = new ScreenPass(renderer);
+      sky = new Sky(renderer, screen);
+      probe = new EnvironmentProbe(renderer, screen, sky.envMesh, hdrType);
+      lights = new LightRig(root, viewRoot);
+      lights.setQuality(params);
+      if (params.shadows) lights.armPrimer();
+      post = new PostChain(renderer, screen, hdrType);
+
+      // The dome is the first object of the main pass: every draw call before it was the shadow pass.
+      sky.onWorldDraw = (r): void => {
+        if (shadowMark < 0) shadowMark = r.info.render.calls;
+      };
+      root.add(sky.mesh);
       ctx.scene.add(root);
-      viewSun.position.set(0.5, 1, 0.8);
-      viewRoot.add(viewSun, viewHemi);
       ctx.viewScene.add(viewRoot);
-      ctx.events.on('settings:changed', (e) => {
-        if (e.key === 'quality') system.setQuality(e.data.quality);
-      });
-      applyTimeOfDay();
-      system.setQuality(ctx.settings.data.quality);
+
+      // Fog, background and environment are set once and for good: switching any of them between null
+      // and a value would recompile every material of the scene.
+      fog = new THREE.FogExp2(0x000000, 0.003);
+      ctx.scene.fog = fog;
+      ctx.scene.background = null;
+      ctx.scene.environment = probe.texture;
+      ctx.viewScene.environment = probe.texture;
+
+      const bounds = ctx.world.bounds;
+      probe.setPosition((bounds.minX + bounds.maxX) * 0.5, PROBE_HEIGHT, (bounds.minZ + bounds.maxZ) * 0.5);
+      menuPath = new CinematicPath(ctx.world.cinematicPath);
+
+      applySize(ctx.canvas.clientWidth, ctx.canvas.clientHeight);
+      tod.set('dusk', 0);
+      syncLighting();
+      sky.apply(tod.current, tod.sunDim, flash, ctx.world.bossArena.center);
+      probe.renderAll();
+      envDirty = false;
+      envUrgent = false;
+      renderer.setRenderTarget(null);
+
+      unsubscribe.push(
+        ctx.events.on('settings:changed', (e) => {
+          if (e.key === 'quality') system.setQuality(e.data.quality);
+          else if (e.key === 'dynamicResolution') governor.disturb();
+          else if (e.key === 'reduceFlashes' && e.data.reduceFlashes) {
+            // Bring a flash that is already showing under the new ceiling at once.
+            postParams.flash = Math.min(postParams.flash, SCREEN_FLASH_MAX_REDUCED);
+            flash.cancel();
+          }
+        }),
+        ctx.events.on('game:mode', (e) => onMode(e.mode)),
+      );
+      ctx.canvas.addEventListener('webglcontextlost', onContextLost);
+      ctx.canvas.addEventListener('webglcontextrestored', onContextRestored);
     },
+
     reset(): void {
-      Object.assign(post, POST_DEFAULTS);
-      lighting.flash = 0;
+      resetPost(postParams);
+      flash.cancel();
+      if (lights) lights.reset();
+      sunlit = true;
       system.setTimeOfDay('dusk', 0);
+      syncLighting();
     },
+
     update(realDt: number): void {
-      post.damageFlash = damp(post.damageFlash, 0, 3, realDt);
-      post.shieldFlash = damp(post.shieldFlash, 0, 3, realDt);
-      post.flash = damp(post.flash, 0, 2.5, realDt);
-      post.chromaticBoost = damp(post.chromaticBoost, 0, 3, realDt);
-      lighting.flash = damp(lighting.flash, 0, 6, realDt);
+      const dt = realDt > 0 && Number.isFinite(realDt) ? realDt : 0;
       const mode = ctx.game.mode;
-      // Cinematic ownership (never while the debug free camera is active): slow orbit around the first
-      // cinematic target (or the player's body).
-      if ((mode === 'menu' || mode === 'gameover' || mode === 'victory') && !ctx.debug.freeCamera) {
-        orbit += realDt * 0.08;
-        const target = mode === 'menu' ? (ctx.world.cinematicPath[0]?.target ?? ctx.scene.position) : ctx.player.position;
-        ctx.camera.position.set(target.x + Math.cos(orbit) * 26, target.y + 12, target.z + Math.sin(orbit) * 26);
-        ctx.camera.lookAt(target);
-        ctx.camera.updateMatrixWorld();
+      clock = (clock + dt) % 3600;
+
+      if (tod.update(dt)) envDirty = true;
+      flash.update(dt);
+      decayPost(postParams, dt);
+      if (sky) sky.update(dt);
+
+      // Does the key light reach the player's eye? (The first-person layer has no shadows of its own.)
+      if ((mode === 'playing' || mode === 'paused') && ctx.player.alive) {
+        const look = tod.current;
+        sunRay.set(look[L.SUN_DIR] as number, look[L.SUN_DIR + 1] as number, look[L.SUN_DIR + 2] as number);
+        sunlit = sunRay.y <= 0.02 || !ctx.collision.raycast(ctx.player.eye, sunRay, SUN_RAY_LENGTH, COL.SIGHT, rayHit);
+      } else {
+        sunlit = true;
       }
+      if (lights) lights.update(dt, sunlit);
+
+      // Dynamic resolution: the governor owns one number; the targets keep their size.
+      const governed = !ctx.testMode && ctx.settings.data.dynamicResolution;
+      if (governor.update(dt, governed) && post) post.setScale(governor.scale);
+
+      updateCinematic(dt, mode);
+      syncLighting();
     },
+
     render(): void {
+      if (!screen || !sky || !probe || !lights || !post || !fog || contextLost) return;
       const t0 = performance.now();
-      renderer.info.reset();
-      renderer.clear();
-      renderer.render(ctx.scene, ctx.camera);
+      const info = renderer.info;
+      info.reset();
+
+      if (restorePending) {
+        // The GPU forgot everything: three re-uploads what it owns, we refill what only we render.
+        restorePending = false;
+        sky.bakeNoise();
+        envUrgent = true;
+        if (params.shadows) lights.armPrimer();
+        system.warm(ctx.scene, 'world');
+        system.warm(ctx.viewScene, 'view');
+      }
+
+      const look = tod.current;
       const mode = ctx.game.mode;
-      if ((mode === 'playing' || mode === 'paused') && ctx.player.alive && !ctx.debug.freeCamera) {
+      const playing = mode === 'playing' || mode === 'paused';
+      const boost = flash.value > 0 ? flash.value : 0;
+      const camera = ctx.camera;
+
+      // --- lights, sky, fog, reflections: everything is read at draw time ---
+      lights.apply(look, tod.sunDim, boost, camera);
+      const floorY = playing ? ctx.player.position.y : 0;
+      lights.aimShadow(look, camera, Number.isFinite(floorY) ? floorY : 0, !playing || ctx.debug.freeCamera);
+      sky.apply(look, tod.sunDim, flash, ctx.world.bossArena.center);
+      fog.color.setRGB(look[L.FOG_COLOR] as number, look[L.FOG_COLOR + 1] as number, look[L.FOG_COLOR + 2] as number);
+      fog.color.lerp(fogFlash, clamp01(boost * FLASH_FOG));
+      fog.density = look[L.FOG_DENSITY] as number;
+      const environment = (look[L.ENV] as number) * (1 + boost * FLASH_ENV);
+      ctx.scene.environmentIntensity = environment;
+      ctx.viewScene.environmentIntensity = environment;
+      // The first-person layer lives in view space: turn the environment so its reflections match the world.
+      rotationOnly.extractRotation(camera.matrixWorldInverse);
+      ctx.viewScene.environmentRotation.setFromRotationMatrix(rotationOnly);
+
+      // --- environment probe (never captures a lightning flash: it would stay in the reflections) ---
+      if (envUrgent || envDirty || probe.cursor !== 0) {
+        const flashUniform = (sky.uniforms.uFlash as THREE.IUniform<THREE.Vector4>).value;
+        const strength = flashUniform.w;
+        flashUniform.w = 0;
+        if (envUrgent) {
+          probe.renderAll();
+          envUrgent = false;
+          envDirty = false;
+        } else {
+          if (probe.cursor === 0) envDirty = false;
+          probe.step();
+        }
+        flashUniform.w = strength;
+      }
+      const probeCalls = info.render.calls;
+
+      // --- world, then the first-person layer on a cleared depth buffer ---
+      shadowMark = -1;
+      post.beginScene();
+      renderer.render(ctx.scene, camera);
+      stats.shadowCalls = shadowMark >= 0 ? shadowMark - probeCalls : 0;
+      if (params.shadows) lights.shadowPassDone();
+      if (playing && ctx.player.alive && !ctx.debug.freeCamera) {
         renderer.clearDepth();
         renderer.render(ctx.viewScene, ctx.viewCamera);
       }
-      stats.drawCalls = renderer.info.render.calls;
-      stats.triangles = renderer.info.render.triangles;
-      stats.geometries = renderer.info.memory.geometries;
-      stats.textures = renderer.info.memory.textures;
-      stats.programs = renderer.info.programs?.length ?? 0;
-      stats.pixelRatio = renderer.getPixelRatio();
+      const sceneCalls = info.render.calls;
+
+      // --- post: every reactive input is read here ---
+      const frame = post.frame;
+      const film = params.filmEffects;
+      const overclock = clamp01(postParams.overclock);
+      const dash = clamp01(postParams.dashBlur);
+      const low = clamp01(postParams.lowHealth);
+      const damage = clamp01(postParams.damageFlash);
+      frame.time = clock;
+      frame.exposure = (look[L.EXPOSURE] as number) * clamp(Number.isFinite(postParams.exposure) ? postParams.exposure : 1, 0, 16);
+      frame.bloom = params.bloom ? (look[L.BLOOM] as number) : 0;
+      frame.contrast = (look[L.CONTRAST] as number) * (1 + 0.12 * overclock);
+      frame.saturation =
+        (look[L.SATURATION] as number) *
+        clamp(Number.isFinite(postParams.saturation) ? postParams.saturation : 1, 0, 2) *
+        (1 - 0.15 * overclock);
+      frame.tint.set(look[L.TINT] as number, look[L.TINT + 1] as number, look[L.TINT + 2] as number);
+      frame.shadowTint.set(look[L.SHADOW_TINT] as number, look[L.SHADOW_TINT + 1] as number, look[L.SHADOW_TINT + 2] as number);
+      frame.vignette = film ? (look[L.VIGNETTE] as number) : 0;
+      frame.chromatic =
+        (film ? FILM_CHROMATIC : 0) + 0.022 * clamp01(postParams.chromaticBoost) + 0.006 * overclock + 0.008 * dash + 0.006 * damage;
+      frame.grain = film ? FILM_GRAIN : 0;
+      frame.radialBlur = Math.max(dash, overclock * 0.3);
+      frame.damage = damage;
+      frame.shield = clamp01(postParams.shieldFlash);
+      frame.lowHealth = low;
+      const beat = (ctx.time.elapsed * HEART_RATE) % 1;
+      frame.heartbeat = low > 0 ? Math.min(1, Math.exp(-beat * 7) + 0.55 * Math.exp(-(beat - 0.28) * (beat - 0.28) * 130)) : 0;
+      frame.overclock = overclock;
+      frame.dash = dash;
+      frame.ads = clamp01(postParams.adsVignette);
+      frame.flashColor = postParams.flashColor;
+      frame.flash = Math.min(clamp01(postParams.flash), flashCap());
+      post.render();
+
+      stats.drawCalls = info.render.calls;
+      stats.postCalls = info.render.calls - sceneCalls + probeCalls;
+      stats.triangles = info.render.triangles;
+      stats.geometries = info.memory.geometries;
+      stats.textures = info.memory.textures;
+      stats.programs = info.programs ? info.programs.length : 0;
+      stats.pixelRatio = pixelRatio * governor.scale;
       stats.renderMs = performance.now() - t0;
     },
+
     resize(w?: number, h?: number): void {
-      width = Math.max(1, Math.floor(w ?? ctx.canvas.clientWidth));
-      height = Math.max(1, Math.floor(h ?? ctx.canvas.clientHeight));
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, QUALITY[quality].maxPixelRatio));
-      renderer.setSize(width, height, false);
-      for (const camera of [ctx.camera, ctx.viewCamera]) {
-        camera.aspect = width / height;
-        camera.updateProjectionMatrix();
-      }
+      if (!renderer) return;
+      applySize(w ?? ctx.canvas.clientWidth, h ?? ctx.canvas.clientHeight);
     },
+
     setQuality(setting: QualitySetting): void {
-      qualityIsAuto = setting === 'auto';
-      quality = setting === 'auto' ? resolveAuto() : setting;
-      system.resize();
-      ctx.events.emit('quality:changed', { preset: quality, params: QUALITY[quality] });
+      if (!renderer || !QUALITY_SETTINGS.includes(setting)) return;
+      const hadShadows = renderer.shadowMap.enabled;
+      applyPreset(setting);
+      applySize(width, height);
+      if (renderer.shadowMap.enabled !== hadShadows) {
+        // The shadow switch is part of every lit program: take the recompile now, in this deliberate
+        // hitch, instead of material by material during play.
+        if (lights && renderer.shadowMap.enabled) lights.armPrimer();
+        system.warm(ctx.scene, 'world');
+      }
+      qualityEvent.preset = quality;
+      qualityEvent.params = params;
+      ctx.events.emit('quality:changed', qualityEvent);
     },
+
     screenFlash(color: number, intensity: number): void {
-      // Strongest wins: a weak blast never recolours a strong white-out. (Lightning never comes through
-      // here: lightningFlash adds its own capped post flash.)
-      if (intensity > post.flash) {
-        post.flash = Math.min(1, intensity);
-        post.flashColor = color;
+      applyScreenFlash(postParams, color, intensity, flashCap());
+    },
+
+    setTimeOfDay(id: TimeOfDayId, seconds = 0): void {
+      const prev = tod.target;
+      const settled = !tod.blending && prev === id;
+      const changed = tod.set(id, seconds);
+      if (!settled) {
+        if (tod.blending) envDirty = true;
+        else envUrgent = true;
+      }
+      syncLighting();
+      if (changed) {
+        timeOfDayEvent.id = id;
+        timeOfDayEvent.prev = prev;
+        timeOfDayEvent.seconds = seconds > 0 && Number.isFinite(seconds) ? seconds : 0;
+        ctx.events.emit('timeOfDay:changed', timeOfDayEvent);
       }
     },
-    setTimeOfDay(id: TimeOfDayId, seconds = 0): void {
-      const prev = timeOfDay;
-      timeOfDay = id;
-      applyTimeOfDay();
-      if (prev !== id) ctx.events.emit('timeOfDay:changed', { id, prev, seconds });
+
+    lightningFlash(intensity: number, direction?: Vec3Like): void {
+      const reduce = ctx.settings.data.reduceFlashes;
+      const level = clamp01(Number.isFinite(intensity) ? intensity : 0);
+      if (level <= 0) return;
+      const pick = ctx.cosmeticRng.next();
+      if (direction) flash.trigger(level, reduce, pick, direction.x, direction.y, direction.z);
+      else flash.trigger(level, reduce, pick);
+      // Its own small post flash, never through the gameplay callers' screenFlash budget.
+      applyScreenFlash(
+        postParams,
+        PALETTE.lightning,
+        level * LIGHTNING_POST_SHARE,
+        reduce ? LIGHTNING_POST_MAX_REDUCED : LIGHTNING_POST_MAX,
+      );
+      lighting.flash = flash.value;
     },
-    lightningFlash(intensity: number): void {
-      lighting.flash = Math.max(lighting.flash, Math.min(1, intensity));
+
+    muzzleFlash(color: number, intensity: number): void {
+      if (lights) lights.flashMuzzle(color, intensity);
     },
-    muzzleFlash(): void {},
+
     worldToScreen(world: Vec3Like, out: ScreenPoint): boolean {
-      projected.set(world.x, world.y, world.z).applyMatrix4(ctx.camera.matrixWorldInverse);
-      out.depth = -projected.z;
-      projected.applyMatrix4(ctx.camera.projectionMatrix);
-      out.x = (projected.x * 0.5 + 0.5) * width;
-      out.y = (-projected.y * 0.5 + 0.5) * height;
-      out.visible = out.depth > 0 && Math.abs(projected.x) <= 1 && Math.abs(projected.y) <= 1;
-      return out.visible;
+      return projectToScreen(world, ctx.camera, width, height, out);
     },
+
     viewToWorld(viewPoint: Vec3Like, out: THREE.Vector3): THREE.Vector3 {
-      const k = Math.tan((ctx.camera.fov * Math.PI) / 360) / Math.tan((ctx.viewCamera.fov * Math.PI) / 360);
-      return out.set(viewPoint.x * k, viewPoint.y * k, viewPoint.z).applyMatrix4(ctx.camera.matrixWorld);
+      return viewPointToWorld(viewPoint, ctx.camera, ctx.viewCamera.fov, out);
     },
+
     warm(object: THREE.Object3D, layer: 'world' | 'view' = 'world'): void {
       try {
-        // compile() also visits hidden and detached objects and uses the target scene's lights / fog.
-        if (layer === 'view') renderer.compile(object, ctx.viewCamera, ctx.viewScene);
-        else renderer.compile(object, ctx.camera, ctx.scene);
+        if (!renderer || contextLost || !object) return;
+        const view = layer === 'view';
+        // compile() also visits hidden and detached objects and uses the lights, fog and environment
+        // of the scene the object will live in.
+        renderer.compile(object, view ? ctx.viewCamera : ctx.camera, view ? ctx.viewScene : ctx.scene);
+        uploadTextures(renderer, object);
       } catch {
         // Warming is an optimisation: it must never fail a boot.
       }
     },
+
     dispose(): void {
+      for (const off of unsubscribe) off();
+      unsubscribe.length = 0;
+      ctx.canvas.removeEventListener('webglcontextlost', onContextLost);
+      ctx.canvas.removeEventListener('webglcontextrestored', onContextRestored);
       ctx.scene.remove(root);
       ctx.viewScene.remove(viewRoot);
-      renderer.dispose();
+      if (ctx.scene.fog === fog) ctx.scene.fog = null;
+      if (probe && ctx.scene.environment === probe.texture) ctx.scene.environment = null;
+      if (probe && ctx.viewScene.environment === probe.texture) ctx.viewScene.environment = null;
+      if (lights) lights.dispose();
+      if (post) post.dispose();
+      if (probe) probe.dispose();
+      if (sky) {
+        sky.mesh.removeFromParent();
+        sky.dispose();
+      }
+      if (screen) screen.dispose();
+      lights = null;
+      post = null;
+      probe = null;
+      sky = null;
+      screen = null;
+      fog = null;
+      menuPath = null;
+      if (renderer) renderer.dispose();
     },
   };
   return system;

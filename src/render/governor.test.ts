@@ -1,0 +1,141 @@
+import { describe, expect, it } from 'vitest';
+import { GOVERNOR, ResolutionGovernor } from './governor';
+
+/** Feed `seconds` of frames at `fps`; returns every scale change as [time, scale]. */
+function feed(gov: ResolutionGovernor, fps: number, seconds: number, enabled = true, start = 0): [number, number][] {
+  const changes: [number, number][] = [];
+  const dt = 1 / fps;
+  for (let t = 0; t < seconds; t += dt) {
+    if (gov.update(dt, enabled)) changes.push([start + t + dt, gov.scale]);
+  }
+  return changes;
+}
+
+describe('ResolutionGovernor', () => {
+  it('is pinned to 1 while off (test mode, setting off)', () => {
+    const gov = new ResolutionGovernor();
+    expect(feed(gov, 20, 10, false)).toEqual([]);
+    expect(gov.scale).toBe(1);
+  });
+
+  it('returns to 1 at once when it is switched off', () => {
+    const gov = new ResolutionGovernor();
+    feed(gov, 30, 8);
+    expect(gov.scale).toBeLessThan(1);
+    expect(gov.update(1 / 30, false)).toBe(true);
+    expect(gov.scale).toBe(1);
+    expect(gov.update(1 / 30, false)).toBe(false);
+  });
+
+  it('measures nothing for 2 s after a disturbance', () => {
+    const gov = new ResolutionGovernor();
+    expect(feed(gov, 20, GOVERNOR.SETTLE_SECONDS - 0.05)).toEqual([]);
+    feed(gov, 20, 3);
+    const scale = gov.scale;
+    expect(scale).toBeLessThan(1);
+    gov.disturb();
+    expect(feed(gov, 20, GOVERNOR.SETTLE_SECONDS - 0.05)).toEqual([]);
+    expect(gov.scale).toBe(scale);
+  });
+
+  it('steps down below 52 fps: at most 0.1 per step, at least 1 s apart, never below 0.5', () => {
+    const gov = new ResolutionGovernor();
+    const changes = feed(gov, 30, 40);
+    expect(changes.length).toBeGreaterThan(3);
+    let prevScale = 1;
+    let prevTime = -Infinity;
+    for (const [time, scale] of changes) {
+      expect(prevScale - scale).toBeGreaterThan(0);
+      expect(prevScale - scale).toBeLessThanOrEqual(0.1 + 1e-9);
+      expect(time - prevTime).toBeGreaterThanOrEqual(1 - 1e-6);
+      expect(scale).toBeGreaterThanOrEqual(0.5);
+      prevScale = scale;
+      prevTime = time;
+    }
+    expect(gov.scale).toBe(GOVERNOR.MIN_SCALE);
+  });
+
+  it('takes small steps just below the target and big ones far below', () => {
+    const slow = new ResolutionGovernor();
+    const first = feed(slow, 50, 3.5)[0] as [number, number];
+    expect(first[1]).toBeCloseTo(0.95, 6);
+    const crawling = new ResolutionGovernor();
+    const panic = feed(crawling, 20, 3.5)[0] as [number, number];
+    expect(panic[1]).toBeCloseTo(0.9, 6);
+  });
+
+  it('holds between 52 and 58 fps', () => {
+    const gov = new ResolutionGovernor();
+    feed(gov, 30, 6);
+    // The window that straddles the change of frame rate still belongs to the slow phase.
+    feed(gov, 55, 1.5);
+    const scale = gov.scale;
+    expect(scale).toBeLessThan(1);
+    expect(feed(gov, 55, 30)).toEqual([]);
+    expect(gov.scale).toBe(scale);
+  });
+
+  it('never leaves 1 at a healthy frame rate', () => {
+    const gov = new ResolutionGovernor();
+    expect(feed(gov, 60, 20)).toEqual([]);
+    expect(feed(gov, 144, 20)).toEqual([]);
+    expect(gov.scale).toBe(1);
+  });
+
+  it('climbs back above 58 fps in steps of at most 0.1, at least 1 s apart', () => {
+    const gov = new ResolutionGovernor();
+    feed(gov, 25, 12);
+    expect(gov.scale).toBe(0.5);
+    const changes = feed(gov, 60, 200);
+    let prevScale = 0.5;
+    let prevTime = -Infinity;
+    for (const [time, scale] of changes) {
+      expect(scale - prevScale).toBeGreaterThan(0);
+      expect(scale - prevScale).toBeLessThanOrEqual(0.1 + 1e-9);
+      expect(time - prevTime).toBeGreaterThanOrEqual(1 - 1e-6);
+      prevScale = scale;
+      prevTime = time;
+    }
+    expect(gov.scale).toBe(1);
+  });
+
+  it('ignores hitches of 0.1 s and longer, and dt 0', () => {
+    const gov = new ResolutionGovernor();
+    feed(gov, 60, 3);
+    for (let i = 0; i < 200; i++) {
+      expect(gov.update(0.1, true)).toBe(false);
+      expect(gov.update(0, true)).toBe(false);
+      expect(gov.update(Number.NaN, true)).toBe(false);
+    }
+    expect(gov.scale).toBe(1);
+  });
+
+  it('does not bounce between two scales when the higher one is too expensive', () => {
+    const gov = new ResolutionGovernor();
+    // A machine that holds 60 fps up to scale 0.8 and drops to 45 above it.
+    let time = 0;
+    let downSteps = 0;
+    let prev = gov.scale;
+    while (time < 120) {
+      const fps = gov.scale > 0.8 + 1e-9 ? 45 : 60;
+      const dt = 1 / fps;
+      gov.update(dt, true);
+      time += dt;
+      if (gov.scale < prev) downSteps++;
+      prev = gov.scale;
+    }
+    // Without the back-off this would step down about every other second (~50 times).
+    expect(downSteps).toBeLessThan(12);
+    expect(gov.scale).toBeGreaterThanOrEqual(0.8 - 1e-9);
+  });
+
+  it('keeps the scale on the 0.05 grid', () => {
+    const gov = new ResolutionGovernor();
+    for (const fps of [50, 30, 60, 45, 61, 20, 70]) {
+      feed(gov, fps, 7);
+      expect(Math.abs(gov.scale * 20 - Math.round(gov.scale * 20))).toBeLessThan(1e-9);
+      expect(gov.scale).toBeGreaterThanOrEqual(0.5);
+      expect(gov.scale).toBeLessThanOrEqual(1);
+    }
+  });
+});

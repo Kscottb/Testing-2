@@ -158,11 +158,16 @@ export function createCameraRig(ctx: GameContext, motor: Motor): CameraRig {
     }
   };
 
-  const compose = (): void => {
-    const cam = ctx.camera;
+  /** View angles and direction from aim + recoil. */
+  const aim = (): void => {
     viewYaw = baseYaw + recoilYaw.x;
     viewPitch = clamp(basePitch + recoilPitch.x, -CAMERA.PITCH_LIMIT, CAMERA.PITCH_LIMIT);
     yawPitchToDir(viewYaw, viewPitch, forward);
+  };
+
+  const compose = (): void => {
+    const cam = ctx.camera;
+    aim();
 
     // Right axis of the view: (cos yaw, 0, -sin yaw).
     const rx = Math.cos(viewYaw);
@@ -287,6 +292,8 @@ export function createCameraRig(ctx: GameContext, motor: Motor): CameraRig {
       recoilPitch.v = 0;
       recoilYaw.v = 0;
       recoilHold = CAMERA.RECOIL_HOLD;
+      // The next shot of the same substep already aims along the kicked view.
+      aim();
     },
 
     addShake(amount: number): void {

@@ -146,9 +146,9 @@ export const ENEMIES: Readonly<Record<EnemyType, EnemyDef>> = {
       fuse: 0.35,
       blastRadius: 5,
       /** Beep interval far away / right before detonation. */
-      beepSlow: 0.7,
+      beepSlow: 0.6,
       beepFast: 0.09,
-      beepRange: 18,
+      beepRange: 24,
     },
   },
   lancer: {

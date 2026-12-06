@@ -3,6 +3,8 @@
  * its back. It runs at the player along the flow field, each one curling in from its own side so that a
  * pack ends up around him; from a few metres it crouches for a moment and leaps on a fixed ballistic
  * arc, biting on contact. A leap that misses leaves it skidding and open; up close it rears and bites.
+ * Where it cannot get at him (he stands on something the floor does not lead to) it gives ground and
+ * pounces again instead of waiting underneath.
  *
  * 7 draw calls: body, 4 legs, mandibles, eye.
  */
@@ -19,7 +21,7 @@ import { StateMachine } from '../shared/fsm';
 import { HitFlash, StreamTicker } from '../shared/pose';
 import { FlowFollower, accelerateXZ, facingError, hash01, turnToward } from '../shared/steer';
 
-export type SkitterState = 'chase' | 'crouch' | 'leap' | 'recover' | 'recoil' | 'bite';
+export type SkitterState = 'chase' | 'crouch' | 'leap' | 'recover' | 'recoil' | 'bite' | 'backoff';
 
 /** What tests may look at on a skitter's behaviour object. */
 export interface SkitterBehavior extends EnemyBehavior {
@@ -60,6 +62,16 @@ const BITE_SLACK = 0.45;
 const FLANK_NEAR = 3;
 const FLANK_FULL = 7;
 const FLANK_FAR = 17;
+/**
+ * Cornered: at the end of its way (within THWART_FLOW metres of walking to the flow target), the player
+ * within THWART_RANGE, and no bite possible. After THWART_SECONDS of that it backs off for at most
+ * BACKOFF_SECONDS — far enough to see over an edge and to leap.
+ */
+const THWART_FLOW = 1.6;
+const THWART_RANGE = 6;
+const THWART_SECONDS = 0.45;
+const BACKOFF_SECONDS = 1.1;
+const BACKOFF_SPEED = 0.75;
 const HURT_SOUND_GAP = 0.14;
 const STEP_SOUND_RANGE = 14;
 
@@ -247,30 +259,39 @@ function createSkitter(ctx: GameContext, actor: EnemyActor): SkitterBehavior {
   const sparks = new StreamTicker();
   const drive = new THREE.Vector3();
   const leap = makeLeap();
-  let leapTime = 0;
+  /**
+   * Every number that changes per substep lives in this one object: a captured `let` that holds a
+   * fraction costs a heap allocation on every write, a field of an object does not.
+   */
+  const s = {
+    leapTime: 0,
+    leapFloor: 0,
+    leapLeft: 0,
+    biteLeft: 0,
+    /** Seconds spent next to a player it cannot reach, and the pause before that counts again. */
+    thwarted: 0,
+    thwartRest: 0,
+    idleLeft: 0,
+    hurtGap: 0,
+    flankSide: 1,
+    flankGain: 0.5,
+    pace: 1,
+    clock: 0,
+    // pose channels
+    gait: 0,
+    stride: 0,
+    stepped: 0,
+    crouch: 0,
+    rear: 0,
+    air: 0,
+    splay: 0,
+    flinch: 0,
+    pitch: 0,
+    snap: 0,
+  };
   let leapSpent = false;
   let leapHit = false;
-  let leapFloor = 0;
-  let leapLeft = 0;
-  let biteLeft = 0;
   let bitten = false;
-  let idleLeft = 0;
-  let hurtGap = 0;
-  let flankSide = 1;
-  let flankGain = 0.5;
-  let pace = 1;
-  let clock = 0;
-  // pose channels
-  let gait = 0;
-  let stride = 0;
-  let stepped = 0;
-  let crouch = 0;
-  let rear = 0;
-  let air = 0;
-  let splay = 0;
-  let flinch = 0;
-  let pitch = 0;
-  let snap = 0;
 
   /** Aim point, hit spheres and every mesh from position / yaw / the pose channels. */
   const pose = (dt: number): void => {
@@ -280,30 +301,30 @@ function createSkitter(ctx: GameContext, actor: EnemyActor): SkitterBehavior {
     // forward = (-sin, 0, -cos)
     actor.aimPoint.set(p.x, p.y + 0.4, p.z);
     bodySphere.center.set(p.x, p.y + 0.42, p.z);
-    eyeSphere.center.set(p.x - sin * 0.52, p.y + 0.45 - crouch * 0.1 + rear * 0.12, p.z - cos * 0.52);
+    eyeSphere.center.set(p.x - sin * 0.52, p.y + 0.45 - s.crouch * 0.1 + s.rear * 0.12, p.z - cos * 0.52);
     actor.root.position.copy(p);
     actor.root.rotation.y = actor.yaw;
 
-    const speed = Math.hypot(actor.velocity.x, actor.velocity.z);
+    const speed = Math.sqrt(actor.velocity.x * actor.velocity.x + actor.velocity.z * actor.velocity.z);
     const grounded = fsm.state !== 'leap';
-    if (grounded) gait += (speed * dt) / STRIDE;
-    stride = damp(stride, grounded ? clamp(speed / 3.5, 0, 1) : 0, 14, dt);
-    flinch = flinch > 0.004 ? flinch * Math.exp(-10 * dt) : 0;
-    snap = snap > 0.004 ? snap * Math.exp(-16 * dt) : 0;
+    if (grounded) s.gait += (speed * dt) / STRIDE;
+    s.stride = damp(s.stride, grounded ? clamp(speed / 3.5, 0, 1) : 0, 14, dt);
+    s.flinch = s.flinch > 0.004 ? s.flinch * Math.exp(-10 * dt) : 0;
+    s.snap = s.snap > 0.004 ? s.snap * Math.exp(-16 * dt) : 0;
     const flashLevel = flash.update(dt);
 
     // Body: bob with the trot, sink into the crouch, rear for the bite, follow the arc in the air.
-    const bob = Math.abs(Math.sin(gait * TAU)) * 0.035 * stride;
-    const breathe = Math.sin(clock * 2.1) * 0.008 * (1 - stride);
-    const shiver = crouch * Math.sin(clock * 83) * 0.006;
-    frame.position.set(shiver, bob + breathe - crouch * 0.13 + rear * 0.05 - splay * 0.1 - flinch * 0.04, 0);
-    frame.rotation.x = pitch - stride * 0.07 - crouch * 0.16 + rear * 0.38 - snap * 0.3;
-    frame.rotation.z = flinch * 0.3 * flankSide + splay * Math.sin(clock * 23) * 0.12;
+    const bob = Math.abs(Math.sin(s.gait * TAU)) * 0.035 * s.stride;
+    const breathe = Math.sin(s.clock * 2.1) * 0.008 * (1 - s.stride);
+    const shiver = s.crouch * Math.sin(s.clock * 83) * 0.006;
+    frame.position.set(shiver, bob + breathe - s.crouch * 0.13 + s.rear * 0.05 - s.splay * 0.1 - s.flinch * 0.04, 0);
+    frame.rotation.x = s.pitch - s.stride * 0.07 - s.crouch * 0.16 + s.rear * 0.38 - s.snap * 0.3;
+    frame.rotation.z = s.flinch * 0.3 * s.flankSide + s.splay * Math.sin(s.clock * 23) * 0.12;
 
     for (let i = 0; i < LEGS.length; i++) {
       const spec = LEGS[i] as LegSpec;
       const leg = legs[i] as THREE.Mesh;
-      const phase = gait + spec.phase;
+      const phase = s.gait + spec.phase;
       const t = phase - Math.floor(phase);
       // Stance: the foot is planted and travels backward. Swing: it lifts and reaches forward.
       let swing: number;
@@ -315,26 +336,26 @@ function createSkitter(ctx: GameContext, actor: EnemyActor): SkitterBehavior {
         swing = -Math.cos(u * Math.PI);
         lift = Math.sin(u * Math.PI);
       }
-      let yaw = spec.rest + swing * SWING * stride;
-      let roll = lift * LIFT * stride + Math.sin(clock * 1.7 + i * 1.9) * 0.02 * (1 - stride);
+      let yaw = spec.rest + swing * SWING * s.stride;
+      let roll = lift * LIFT * s.stride + Math.sin(s.clock * 1.7 + i * 1.9) * 0.02 * (1 - s.stride);
       // Crouch: the body sinks between the knees. Splay (after a miss): legs flat and wide.
-      roll += crouch * 0.26 + splay * 0.42;
+      roll += s.crouch * 0.26 + s.splay * 0.42;
       if (spec.front) {
         // Bite: the front scythes go up, then slam down. Leap: they reach for the prey.
-        yaw += rear * 0.25 + air * 0.35 - snap * 0.3;
-        roll += rear * 0.85 + air * 0.5 - snap * 0.5;
+        yaw += s.rear * 0.25 + s.air * 0.35 - s.snap * 0.3;
+        roll += s.rear * 0.85 + s.air * 0.5 - s.snap * 0.5;
       } else {
-        yaw -= air * 0.45 + crouch * 0.12;
-        roll += air * 0.2 - rear * 0.1;
+        yaw -= s.air * 0.45 + s.crouch * 0.12;
+        roll += s.air * 0.2 - s.rear * 0.1;
       }
       leg.rotation.set(0, yaw * spec.side, roll * spec.side);
     }
     // Mandibles: open wide before an attack, clap shut on the bite.
-    const open = clamp(crouch * 0.6 + rear + air * 0.8 - snap * 2, -0.15, 1);
+    const open = clamp(s.crouch * 0.6 + s.rear + s.air * 0.8 - s.snap * 2, -0.15, 1);
     jaw.scale.x = 1 + open * 0.75;
-    jaw.rotation.x = open * 0.22 - snap * 0.25;
+    jaw.rotation.x = open * 0.22 - s.snap * 0.25;
 
-    const alert = Math.max(crouch, rear, air * 0.6);
+    const alert = Math.max(s.crouch, s.rear, s.air * 0.6);
     chassis.emissiveIntensity = CHASSIS_GLOW * (1 + alert * 1.2) + flashLevel * FLASH_GLOW;
     setGlow(glow, def.accent, EYE_GLOW + alert * (EYE_TELEGRAPH - EYE_GLOW) + flashLevel * FLASH_GLOW);
     eye.scale.set(0.19 + alert * 0.05, 0.05 + alert * 0.025, 0.15);
@@ -342,11 +363,11 @@ function createSkitter(ctx: GameContext, actor: EnemyActor): SkitterBehavior {
 
   /** Ease the pose channels toward what the state asks for. */
   const blend = (dt: number, wantCrouch: number, wantRear: number, wantAir: number, wantSplay: number, wantPitch: number): void => {
-    crouch = damp(crouch, wantCrouch, 18, dt);
-    rear = damp(rear, wantRear, 16, dt);
-    air = damp(air, wantAir, 14, dt);
-    splay = damp(splay, wantSplay, 12, dt);
-    pitch = damp(pitch, wantPitch, 12, dt);
+    s.crouch = damp(s.crouch, wantCrouch, 18, dt);
+    s.rear = damp(s.rear, wantRear, 16, dt);
+    s.air = damp(s.air, wantAir, 14, dt);
+    s.splay = damp(s.splay, wantSplay, 12, dt);
+    s.pitch = damp(s.pitch, wantPitch, 12, dt);
   };
 
   const bite = (knockback: number): void => {
@@ -368,16 +389,16 @@ function createSkitter(ctx: GameContext, actor: EnemyActor): SkitterBehavior {
     o.dir.copy(hit.dir);
     o.normal.copy(hit.dir).negate();
     puff(ctx, 'skitterBite', bitePoint);
-    snap = 1;
+    s.snap = 1;
   };
 
   /** Advance the ballistic arc by dt. Returns true when it touched down. */
   const fly = (dt: number, mayBite: boolean): boolean => {
-    leapTime += dt;
+    s.leapTime += dt;
     const p = actor.position;
     const nx = p.x + leap.vx * dt;
     const nz = p.z + leap.vz * dt;
-    const y = leapHeight(leap, leapTime);
+    const y = leapHeight(leap, s.leapTime);
     // Walls and ledges that rise above the arc stop the horizontal flight; it drops where it is.
     const ahead = ctx.nav.heightAt(nx, nz, Number.NaN);
     if (Number.isNaN(ahead) || ahead > y + 0.35) {
@@ -386,12 +407,12 @@ function createSkitter(ctx: GameContext, actor: EnemyActor): SkitterBehavior {
     } else {
       p.x = nx;
       p.z = nz;
-      leapFloor = ahead;
+      s.leapFloor = ahead;
     }
-    const vy = leapVerticalSpeed(leap, leapTime);
+    const vy = leapVerticalSpeed(leap, s.leapTime);
     actor.velocity.set(leap.vx, vy, leap.vz);
-    if ((vy <= 0 && y <= leapFloor) || leapTime >= LEAP_TIMEOUT) {
-      p.y = leapFloor;
+    if ((vy <= 0 && y <= s.leapFloor) || s.leapTime >= LEAP_TIMEOUT) {
+      p.y = s.leapFloor;
       actor.velocity.y = 0;
       return true;
     }
@@ -421,7 +442,9 @@ function createSkitter(ctx: GameContext, actor: EnemyActor): SkitterBehavior {
   const startLeap = (): void => {
     const player = ctx.player;
     const from = actor.position;
-    const distance = Math.hypot(player.position.x - from.x, player.position.z - from.z);
+    const gapX = player.position.x - from.x;
+    const gapZ = player.position.z - from.z;
+    const distance = Math.sqrt(gapX * gapX + gapZ * gapZ);
     const flight = clamp(distance / leapSpeed, LEAP_MIN_TIME, LEAP_MAX_TIME);
     // Where he will be if he keeps going, a little short of his centre so that it lands in front of him.
     target.set(
@@ -442,10 +465,10 @@ function createSkitter(ctx: GameContext, actor: EnemyActor): SkitterBehavior {
     const aimY = clamp(player.position.y + 0.25, from.y - 3, from.y + LEAP_MAX_RISE);
     target.set(from.x + want.x, aimY, from.z + want.z);
     solveLeap(from, target, leapSpeed, leapUp, LEAP_MIN_TIME, LEAP_MAX_TIME, leap);
-    leapTime = 0;
+    s.leapTime = 0;
     leapSpent = false;
     leapHit = false;
-    leapFloor = from.y;
+    s.leapFloor = from.y;
     fsm.go('leap');
     sayOwned(ctx, 'skitterAttack', actor.aimPoint, actor.id, 1, 1, 2);
     const o = fxOptions();
@@ -473,36 +496,39 @@ function createSkitter(ctx: GameContext, actor: EnemyActor): SkitterBehavior {
       flash.reset();
       sparks.reset();
       drive.set(0, 0, 0);
-      leapTime = 0;
+      s.leapTime = 0;
       leapSpent = false;
       leapHit = false;
       bitten = false;
-      hurtGap = 0;
+      s.hurtGap = 0;
       // Every skitter has its own side, its own pace and its own moment to pounce.
-      flankSide = hash01(actor.id, 1) < 0.5 ? -1 : 1;
-      flankGain = 0.3 + hash01(actor.id, 2) * 0.65;
-      pace = 0.92 + hash01(actor.id, 3) * 0.16;
-      leapLeft = 0.25 + hash01(actor.id, 4) * 1.3;
-      biteLeft = 0;
-      idleLeft = 0.6 + hash01(actor.id, 5) * 3;
-      clock = hash01(actor.id, 6) * 20;
-      gait = hash01(actor.id, 7);
-      stepped = Math.floor(gait);
-      stride = 0;
-      crouch = rear = air = splay = flinch = pitch = snap = 0;
+      s.flankSide = hash01(actor.id, 1) < 0.5 ? -1 : 1;
+      s.flankGain = 0.3 + hash01(actor.id, 2) * 0.65;
+      s.pace = 0.92 + hash01(actor.id, 3) * 0.16;
+      s.leapLeft = 0.25 + hash01(actor.id, 4) * 1.3;
+      s.biteLeft = 0;
+      s.thwarted = 0;
+      s.thwartRest = 0;
+      s.idleLeft = 0.6 + hash01(actor.id, 5) * 3;
+      s.clock = hash01(actor.id, 6) * 20;
+      s.gait = hash01(actor.id, 7);
+      s.stepped = Math.floor(s.gait);
+      s.stride = 0;
+      s.crouch = s.rear = s.air = s.splay = s.flinch = s.pitch = s.snap = 0;
       pose(0);
     },
 
     update(dt: number): void {
       fsm.tick(dt);
-      clock += dt;
-      if (hurtGap > 0) hurtGap -= dt;
-      if (leapLeft > 0) leapLeft -= dt;
-      if (biteLeft > 0) biteLeft -= dt;
+      s.clock += dt;
+      if (s.hurtGap > 0) s.hurtGap -= dt;
+      if (s.leapLeft > 0) s.leapLeft -= dt;
+      if (s.biteLeft > 0) s.biteLeft -= dt;
+      if (s.thwartRest > 0) s.thwartRest -= dt;
       const player = ctx.player;
       const dx = player.position.x - actor.position.x;
       const dz = player.position.z - actor.position.z;
-      const distance = Math.hypot(dx, dz);
+      const distance = Math.sqrt(dx * dx + dz * dz);
       const rise = player.position.y - actor.position.y;
       const stunned = actor.stun > 0;
 
@@ -519,42 +545,53 @@ function createSkitter(ctx: GameContext, actor: EnemyActor): SkitterBehavior {
           const sees = ctx.enemies.hasLineOfSight(actor.id);
           if (sees && distance > FLANK_NEAR && distance < FLANK_FAR) {
             // Curl in from this one's own side: strongest a few metres out, gone at arm's length.
-            const curl = flankGain * smoothstep(FLANK_NEAR, FLANK_FULL, distance) * (1 - smoothstep(FLANK_FULL + 4, FLANK_FAR, distance));
-            want.x += (-dz / distance) * flankSide * curl;
-            want.z += (dx / distance) * flankSide * curl;
+            const curl = s.flankGain * smoothstep(FLANK_NEAR, FLANK_FULL, distance) * (1 - smoothstep(FLANK_FULL + 4, FLANK_FAR, distance));
+            want.x += (-dz / distance) * s.flankSide * curl;
+            want.z += (dx / distance) * s.flankSide * curl;
             want.normalize();
           }
-          // Inside biting distance it stops shoving and stands its ground.
+          // He is up on something the floor does not lead to, and this is as near as it gets.
+          const reachable = sees && Math.abs(rise) <= BITE_MAX_RISE;
+          const cornered = !reachable && distance < THWART_RANGE && ctx.nav.flowDistance(actor.position) <= THWART_FLOW;
+          // Inside biting distance (or cornered) it stops shoving and stands its ground.
           const close = distance <= biteRange * 0.8;
-          const speed = close ? 0 : actor.speed * pace;
+          const speed = close || cornered ? 0 : actor.speed * s.pace;
           accelerateXZ(drive, want.x * speed, want.z * speed, ACCEL, dt);
           ctx.enemies.moveGround(actor, drive, dt);
-          if (distance < 3.2 && sees) actor.yaw = turnToward(actor.yaw, dx, dz, FACE_RATE, dt);
+          if (cornered || (distance < 3.2 && sees)) actor.yaw = turnToward(actor.yaw, dx, dz, FACE_RATE, dt);
           else actor.yaw = turnToward(actor.yaw, actor.velocity.x, actor.velocity.z, TURN_RATE, dt);
           blend(dt, 0, 0, 0, 0, 0);
 
           // Footfalls, only where the player can tell them apart.
-          const cycle = Math.floor(gait * 2);
-          if (cycle !== stepped) {
-            stepped = cycle;
-            if (distance < STEP_SOUND_RANGE && (cycle & 1) === 0) sayOwned(ctx, 'skitterStep', actor.position, actor.id, 0.5, 0.9 + pace * 0.15, 0);
+          const cycle = Math.floor(s.gait * 2);
+          if (cycle !== s.stepped) {
+            s.stepped = cycle;
+            if (distance < STEP_SOUND_RANGE && (cycle & 1) === 0) sayOwned(ctx, 'skitterStep', actor.position, actor.id, 0.5, 0.9 + s.pace * 0.15, 0);
           }
-          idleLeft -= dt;
-          if (idleLeft <= 0) {
-            idleLeft = 2.5 + ctx.cosmeticRng.next() * 4;
+          s.idleLeft -= dt;
+          if (s.idleLeft <= 0) {
+            s.idleLeft = 2.5 + ctx.cosmeticRng.next() * 4;
             sayOwned(ctx, 'skitterIdle', actor.aimPoint, actor.id, 0.8, 1, 0);
           }
 
           // Decisions. canAttack can have turned false earlier in this very substep.
-          if (!ctx.enemies.canAttack || !sees) break;
+          if (!ctx.enemies.canAttack) break;
+          // Cornered for a moment: give ground, then pounce (see 'backoff').
+          s.thwarted = cornered ? s.thwarted + dt : 0;
+          if (s.thwarted >= THWART_SECONDS && s.thwartRest <= 0) {
+            s.thwarted = 0;
+            fsm.go('backoff');
+            break;
+          }
+          if (!sees) break;
           if (distance <= biteRange && Math.abs(rise) <= BITE_MAX_RISE) {
-            if (biteLeft <= 0) {
+            if (s.biteLeft <= 0) {
               bitten = false;
               fsm.go('bite');
               sayOwned(ctx, 'skitterTelegraph', actor.aimPoint, actor.id, 0.8, 1.25, 1);
             }
           } else if (
-            leapLeft <= 0 &&
+            s.leapLeft <= 0 &&
             distance <= leapRange &&
             distance >= LEAP_MIN_RANGE &&
             rise <= LEAP_MAX_RISE &&
@@ -574,7 +611,7 @@ function createSkitter(ctx: GameContext, actor: EnemyActor): SkitterBehavior {
           actor.yaw = turnToward(actor.yaw, dx, dz, FACE_RATE, dt);
           blend(dt, 1, 0, 0, 0, 0);
           if (stunned) {
-            leapLeft = 0.6;
+            s.leapLeft = 0.6;
             fsm.go('chase');
           } else if (fsm.time >= windup) {
             if (ctx.enemies.canAttack) {
@@ -590,8 +627,8 @@ function createSkitter(ctx: GameContext, actor: EnemyActor): SkitterBehavior {
           const landed = fly(dt, true);
           blend(dt, 0, 0, 1, 0, clamp(Math.atan2(actor.velocity.y, leapSpeed) * 0.7, -0.5, 0.6));
           if (landed) {
-            leapLeft = leapCooldown * (0.85 + hash01(actor.id, 8 + (fsm.transitions & 7)) * 0.4);
-            biteLeft = Math.max(biteLeft, def.attackCooldown * 0.5);
+            s.leapLeft = leapCooldown * (0.85 + hash01(actor.id, 8 + (fsm.transitions & 7)) * 0.4);
+            s.biteLeft = Math.max(s.biteLeft, def.attackCooldown * 0.5);
             // Carry what is left of the flight into the skid.
             drive.set(leap.vx * 0.5, 0, leap.vz * 0.5);
             sparks.reset();
@@ -607,6 +644,22 @@ function createSkitter(ctx: GameContext, actor: EnemyActor): SkitterBehavior {
           blend(dt, 0, 0, 0, fsm.time < RECOIL_SECONDS * 0.7 ? 1 : 0, 0);
           if (fsm.time < 0.3 && sparks.due(dt)) burst(ctx, 'enemySparks', actor.position, 0.7);
           if (fsm.time >= RECOIL_SECONDS) fsm.go('chase');
+          break;
+        }
+
+        case 'backoff': {
+          // Backwards, eye on him, until there is room (and a line) for a pounce.
+          const away = stunned || distance < 1e-3 ? 0 : (actor.speed * BACKOFF_SPEED) / distance;
+          accelerateXZ(drive, -dx * away, -dz * away, ACCEL, dt);
+          ctx.enemies.moveGround(actor, drive, dt);
+          actor.yaw = turnToward(actor.yaw, dx, dz, FACE_RATE, dt);
+          blend(dt, 0.3, 0, 0, 0, 0);
+          if (distance >= leapRange - 0.4 || fsm.time >= BACKOFF_SECONDS) {
+            // Ready to pounce at once; if that is not possible either, it prowls a while before retrying.
+            s.leapLeft = Math.min(s.leapLeft, 0.15);
+            s.thwartRest = 1.6 + hash01(actor.id, 20 + (fsm.transitions & 7)) * 1.6;
+            fsm.go('chase');
+          }
           break;
         }
 
@@ -626,12 +679,12 @@ function createSkitter(ctx: GameContext, actor: EnemyActor): SkitterBehavior {
           actor.yaw = turnToward(actor.yaw, dx, dz, FACE_RATE, dt);
           blend(dt, 0, bitten ? 0 : 1, 0, 0, 0);
           if (stunned) {
-            biteLeft = 0.4;
+            s.biteLeft = 0.4;
             fsm.go('chase');
           } else if (!bitten && fsm.time >= windup) {
             bitten = true;
-            biteLeft = def.attackCooldown;
-            snap = 1;
+            s.biteLeft = def.attackCooldown;
+            s.snap = 1;
             sayOwned(ctx, 'skitterAttack', actor.aimPoint, actor.id, 0.9, 1.15, 2);
             if (
               ctx.enemies.canAttack &&
@@ -650,7 +703,7 @@ function createSkitter(ctx: GameContext, actor: EnemyActor): SkitterBehavior {
     },
 
     animate(dt: number): void {
-      clock += dt;
+      s.clock += dt;
       if (fsm.state === 'leap') {
         // Gravity is not a decision: a skitter caught in the air comes down, harmlessly.
         if (fly(dt, false)) fsm.go('chase');
@@ -666,9 +719,9 @@ function createSkitter(ctx: GameContext, actor: EnemyActor): SkitterBehavior {
 
     onDamaged(): void {
       flash.hit(1);
-      flinch = 1;
-      if (hurtGap <= 0) {
-        hurtGap = HURT_SOUND_GAP;
+      s.flinch = 1;
+      if (s.hurtGap <= 0) {
+        s.hurtGap = HURT_SOUND_GAP;
         sayOwned(ctx, 'skitterHurt', actor.aimPoint, actor.id, 0.9, 1, 1);
       }
     },
@@ -683,7 +736,8 @@ function createSkitter(ctx: GameContext, actor: EnemyActor): SkitterBehavior {
       fsm.reset('chase');
       flash.reset();
       drive.set(0, 0, 0);
-      crouch = rear = air = splay = flinch = pitch = snap = 0;
+      s.thwarted = 0;
+      s.crouch = s.rear = s.air = s.splay = s.flinch = s.pitch = s.snap = 0;
     },
   };
 

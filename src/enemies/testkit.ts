@@ -119,10 +119,17 @@ export interface RigEvent {
 export interface RigOptions {
   /** Extra static boxes on top of the floor (walls, crates). */
   boxes?: BoxDesc[];
+  /** Where the nav grid starts flooding from (default: under the player's start, x = z = 0.5). */
+  seed?: Vec3Like;
   /** Kinds registered after init(), replacing the real / placeholder kind of their type. */
   kinds?: EnemyKind[];
   /** Queued explosions are resolved against the registered targets at the end of each step (default true). */
   resolveExplosions?: boolean;
+  /**
+   * false: effects, sounds, bolts and events are swallowed instead of recorded, so that the stand-ins
+   * allocate nothing per call (heap measurements of the manager and the kinds). Default true.
+   */
+  record?: boolean;
 }
 
 export interface EnemyRig {
@@ -200,12 +207,13 @@ export function createEnemyRig(options: RigOptions = {}): EnemyRig {
     blocked: [],
     ignoreTags: [],
     closedRegions: [],
-    seeds: [{ x: 0.5, y: 0, z: 0.5 }],
+    seeds: [options.seed ?? { x: 0.5, y: 0, z: 0.5 }],
     maxStep: 0.75,
     agentHeight: 1.6,
     agentRadius: 0.4,
   });
 
+  const record = options.record !== false;
   let nextId = 100;
   const time: EnemyRig['time'] = { dt: 0, playerDt: 0, unscaledDt: 0, elapsed: 0, now: 0, scale: 1, playerScale: 1 };
   const game: EnemyRig['game'] = { mode: 'playing', errors: [] };
@@ -245,12 +253,14 @@ export function createEnemyRig(options: RigOptions = {}): EnemyRig {
         playerResult.absorbed = true;
         return playerResult;
       }
-      const copy = makeDamageInfo();
-      Object.assign(copy, info, { point: info.point.clone(), dir: info.dir.clone() });
-      player.taken.push(copy);
       player.hp -= info.amount;
       playerResult.dealt = playerResult.healthDamage = info.amount;
-      player.onHit?.(copy);
+      if (record) {
+        const copy = makeDamageInfo();
+        Object.assign(copy, info, { point: info.point.clone(), dir: info.dir.clone() });
+        player.taken.push(copy);
+        player.onHit?.(copy);
+      }
       return playerResult;
     },
   };
@@ -290,7 +300,7 @@ export function createEnemyRig(options: RigOptions = {}): EnemyRig {
       });
     },
     spawnProjectile(opts: ProjectileOptions): number {
-      combat.projectiles.push({
+      if (record) combat.projectiles.push({
         kind: opts.kind,
         x: opts.position.x,
         y: opts.position.y,
@@ -346,13 +356,15 @@ export function createEnemyRig(options: RigOptions = {}): EnemyRig {
   };
 
   const deadLoop: LoopHandle = { active: false, setPosition() {}, setVolume() {}, setPitch() {}, stop() {} };
+  const deadTelegraph: TelegraphHandle = { active: false, setPosition() {}, setRadius() {}, setProgress() {}, cancel() {} };
 
   const fakeFx = {
     spawn(id: string, p: Vec3Like, o?: { scale?: number; charge?: number }): void {
-      fx.spawns.push({ id, x: p.x, y: p.y, z: p.z, scale: o?.scale, charge: o?.charge });
+      if (record) fx.spawns.push({ id, x: p.x, y: p.y, z: p.z, scale: o?.scale, charge: o?.charge });
     },
     telegraph(o: { kind: string; position: Vec3Like; radius: number; seconds: number; owner?: number }): TelegraphHandle {
-      const record: RigTelegraph = {
+      if (!record) return deadTelegraph;
+      const entry: RigTelegraph = {
         kind: o.kind,
         owner: o.owner ?? 0,
         radius: o.radius,
@@ -363,36 +375,36 @@ export function createEnemyRig(options: RigOptions = {}): EnemyRig {
         active: true,
         progress: 0,
       };
-      fx.telegraphs.push(record);
+      fx.telegraphs.push(entry);
       return {
         get active(): boolean {
-          return record.active;
+          return entry.active;
         },
         setPosition(p: Vec3Like): void {
-          if (!record.active) return;
-          record.x = p.x;
-          record.y = p.y;
-          record.z = p.z;
+          if (!entry.active) return;
+          entry.x = p.x;
+          entry.y = p.y;
+          entry.z = p.z;
         },
         setRadius(r: number): void {
-          if (record.active) record.radius = r;
+          if (entry.active) entry.radius = r;
         },
         setProgress(v: number): void {
-          if (record.active) record.progress = v;
+          if (entry.active) entry.progress = v;
         },
         cancel(): void {
-          record.active = false;
+          entry.active = false;
         },
       };
     },
     lightningBolt(from: Vec3Like, to: Vec3Like, o?: { light?: boolean }): void {
-      fx.bolts.push({ fromY: from.y, x: to.x, y: to.y, z: to.z, light: o?.light !== false });
+      if (record) fx.bolts.push({ fromY: from.y, x: to.x, y: to.y, z: to.z, light: o?.light !== false });
     },
     lightFlash(): void {
       fx.lights++;
     },
     cancelOwner(id: number): void {
-      fx.cancelled.push(id);
+      if (record) fx.cancelled.push(id);
       for (const t of fx.telegraphs) if (t.owner === id) t.active = false;
     },
     decal(): void {},
@@ -405,29 +417,29 @@ export function createEnemyRig(options: RigOptions = {}): EnemyRig {
       return audio.unlocked;
     },
     play(id: string, o?: { owner?: number; volume?: number; pitch?: number }): void {
-      audio.sounds.push({ id, owner: o?.owner ?? 0, volume: o?.volume ?? 1, pitch: o?.pitch ?? 1, x: 0, y: 0, z: 0 });
+      if (record) audio.sounds.push({ id, owner: o?.owner ?? 0, volume: o?.volume ?? 1, pitch: o?.pitch ?? 1, x: 0, y: 0, z: 0 });
     },
     playAt(id: string, p: Vec3Like, o?: { owner?: number; volume?: number; pitch?: number }): void {
-      audio.sounds.push({ id, owner: o?.owner ?? 0, volume: o?.volume ?? 1, pitch: o?.pitch ?? 1, x: p.x, y: p.y, z: p.z });
+      if (record) audio.sounds.push({ id, owner: o?.owner ?? 0, volume: o?.volume ?? 1, pitch: o?.pitch ?? 1, x: p.x, y: p.y, z: p.z });
     },
     loop(id: string, o?: { owner?: number }): LoopHandle {
-      if (!audio.unlocked) return deadLoop;
-      const record: RigLoop = { id, owner: o?.owner ?? 0, active: true };
-      audio.loops.push(record);
+      if (!audio.unlocked || !record) return deadLoop;
+      const entry: RigLoop = { id, owner: o?.owner ?? 0, active: true };
+      audio.loops.push(entry);
       return {
         get active(): boolean {
-          return record.active;
+          return entry.active;
         },
         setPosition(): void {},
         setVolume(): void {},
         setPitch(): void {},
         stop(): void {
-          record.active = false;
+          entry.active = false;
         },
       };
     },
     stopOwner(id: number): void {
-      audio.stopped.push(id);
+      if (record) audio.stopped.push(id);
       for (const l of audio.loops) if (l.owner === id) l.active = false;
     },
   };
@@ -466,7 +478,7 @@ export function createEnemyRig(options: RigOptions = {}): EnemyRig {
         render.warmed++;
       },
       lightningFlash(intensity: number): void {
-        render.flashes.push(intensity);
+        if (record) render.flashes.push(intensity);
       },
     },
     player: {
@@ -491,41 +503,43 @@ export function createEnemyRig(options: RigOptions = {}): EnemyRig {
   const enemies = createEnemySystem(ctx);
   ctx.enemies = enemies;
 
-  bus.on('enemy:spawned', (e) => {
-    order.push('enemy:spawned');
-    events.push({ name: 'enemy:spawned', id: e.enemy.id, type: e.enemy.type });
-  });
-  bus.on('enemy:damaged', (e) => {
-    order.push('enemy:damaged');
-    events.push({ name: 'enemy:damaged', id: e.enemy.id, dealt: e.result.dealt });
-  });
-  bus.on('enemy:killed', (e) => {
-    order.push('enemy:killed');
-    events.push({
-      name: 'enemy:killed',
-      id: e.enemy.id,
-      type: e.type,
-      byPlayer: e.byPlayer,
-      score: e.score,
-      crit: e.crit,
-      silent: e.info.silent,
-      weapon: e.weapon,
-      dying: e.enemy.dying,
-      alive: e.enemy.alive,
+  if (record) {
+    bus.on('enemy:spawned', (e) => {
+      order.push('enemy:spawned');
+      events.push({ name: 'enemy:spawned', id: e.enemy.id, type: e.enemy.type });
     });
-  });
-  bus.on('boss:spawned', (e) => {
-    order.push('boss:spawned');
-    events.push({ name: 'boss:spawned', id: e.boss.id });
-  });
-  bus.on('boss:phase', (e) => {
-    order.push('boss:phase');
-    events.push({ name: 'boss:phase', id: e.boss.id, phase: e.phase, prev: e.prev });
-  });
-  bus.on('boss:defeated', (e) => {
-    order.push('boss:defeated');
-    events.push({ name: 'boss:defeated', id: e.boss.id, sequenceSeconds: e.sequenceSeconds });
-  });
+    bus.on('enemy:damaged', (e) => {
+      order.push('enemy:damaged');
+      events.push({ name: 'enemy:damaged', id: e.enemy.id, dealt: e.result.dealt });
+    });
+    bus.on('enemy:killed', (e) => {
+      order.push('enemy:killed');
+      events.push({
+        name: 'enemy:killed',
+        id: e.enemy.id,
+        type: e.type,
+        byPlayer: e.byPlayer,
+        score: e.score,
+        crit: e.crit,
+        silent: e.info.silent,
+        weapon: e.weapon,
+        dying: e.enemy.dying,
+        alive: e.enemy.alive,
+      });
+    });
+    bus.on('boss:spawned', (e) => {
+      order.push('boss:spawned');
+      events.push({ name: 'boss:spawned', id: e.boss.id });
+    });
+    bus.on('boss:phase', (e) => {
+      order.push('boss:phase');
+      events.push({ name: 'boss:phase', id: e.boss.id, phase: e.phase, prev: e.prev });
+    });
+    bus.on('boss:defeated', (e) => {
+      order.push('boss:defeated');
+      events.push({ name: 'boss:defeated', id: e.boss.id, sequenceSeconds: e.sequenceSeconds });
+    });
+  }
 
   enemies.init();
   for (const kind of options.kinds ?? []) enemies.registerKind(kind);

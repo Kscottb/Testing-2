@@ -197,8 +197,8 @@ function createTick(ctx: GameContext, actor: EnemyActor): TickBehavior {
   const triggerRange = tuning.triggerRange ?? def.rangeMax;
   const fuseSeconds = Math.max(0.05, tuning.fuse ?? def.telegraphSeconds);
   const blastRadius = tuning.blastRadius ?? 5;
-  const beepSlow = tuning.beepSlow ?? 0.7;
-  const beepFast = tuning.beepFast ?? 0.09;
+  const beepFast = Math.max(0.03, tuning.beepFast ?? 0.09);
+  const beepSlow = Math.max(beepFast * 2, tuning.beepSlow ?? 0.6);
   const beepRange = Math.max(triggerRange + 1, tuning.beepRange ?? 18);
 
   const shared = tickAssets(def.accent);
@@ -217,45 +217,52 @@ function createTick(ctx: GameContext, actor: EnemyActor): TickBehavior {
   const stream = new StreamTicker();
   /** The velocity the tick is trying to roll at (acceleration-limited intent, XZ). */
   const drive = new THREE.Vector3();
-  let fuse = 0;
-  let beepLeft = 0;
-  let pulse = 0;
-  let idleLeft = 0;
-  let hurtGap = 0;
-  let loopLeft = 0;
-  let clock = 0;
+  /**
+   * Every number that changes per substep lives in this one object: a captured `let` that holds a
+   * fraction costs a heap allocation on every write, a field of an object does not.
+   */
+  const s = {
+    fuse: 0,
+    /** Fills from 0 to 1 between two beeps, at a rate set by the distance to the player. */
+    beepPhase: 0,
+    pulse: 0,
+    idleLeft: 0,
+    hurtGap: 0,
+    loopLeft: 0,
+    clock: 0,
+  };
   let ring: TelegraphHandle = NO_TELEGRAPH;
   let rollLoop: LoopHandle = NO_LOOP;
 
   /** Aim point, hit sphere and meshes from position (the ball rests on the floor). */
   const pose = (dt: number): void => {
     const p = actor.position;
-    const heat = fsm.state === 'armed' ? clamp(fuse / fuseSeconds, 0, 1) : 0;
+    const heat = fsm.state === 'armed' ? clamp(s.fuse / fuseSeconds, 0, 1) : 0;
     actor.aimPoint.set(p.x, p.y + def.radius, p.z);
     body.center.copy(actor.aimPoint);
     actor.root.position.copy(p);
     actor.root.rotation.y = 0;
 
-    pulse = pulse > 0.004 ? pulse * Math.exp(-9 * dt) : 0;
+    s.pulse = s.pulse > 0.004 ? s.pulse * Math.exp(-9 * dt) : 0;
     const hit = flash.update(dt);
     // The fuse makes it shiver and swell.
     const shake = heat * 0.022;
-    const sx = Math.sin(clock * 91) * shake;
-    const sz = Math.cos(clock * 77) * shake;
-    const swell = 1 + heat * heat * 0.12 + pulse * 0.025;
+    const sx = Math.sin(s.clock * 91) * shake;
+    const sz = Math.cos(s.clock * 77) * shake;
+    const swell = 1 + heat * heat * 0.12 + s.pulse * 0.025;
     shell.position.set(sx, def.radius, sz);
     shell.scale.setScalar(swell);
     core.position.set(sx, def.radius, sz);
-    core.scale.setScalar(1 + pulse * 0.07 + heat * 0.16);
+    core.scale.setScalar(1 + s.pulse * 0.07 + heat * 0.16);
 
-    chassis.emissiveIntensity = STUD_GLOW + pulse * STUD_PULSE + heat * 3 + hit * FLASH_GLOW;
-    setGlowMix(glow, def.accent, PALETTE.hazard, heat * 0.75, lerp(CORE_GLOW, CORE_ARMED, heat) + pulse * CORE_PULSE + hit * FLASH_GLOW);
+    chassis.emissiveIntensity = STUD_GLOW + s.pulse * STUD_PULSE + heat * 3 + hit * FLASH_GLOW;
+    setGlowMix(glow, def.accent, PALETTE.hazard, heat * 0.75, lerp(CORE_GLOW, CORE_ARMED, heat) + s.pulse * CORE_PULSE + hit * FLASH_GLOW);
   };
 
   /** Turn the shell as the ball rolls over the floor by the distance it actually covered. */
   const roll = (dt: number): void => {
     const v = actor.velocity;
-    const speed = Math.hypot(v.x, v.z);
+    const speed = Math.sqrt(v.x * v.x + v.z * v.z);
     if (speed < 0.02 || dt <= 0) return;
     // omega = up x v / r: the contact point stands still.
     axis.set(v.z / speed, 0, -v.x / speed);
@@ -265,15 +272,16 @@ function createTick(ctx: GameContext, actor: EnemyActor): TickBehavior {
 
   const disarm = (): void => {
     if (fsm.state !== 'roll') fsm.go('roll');
-    fuse = 0;
+    s.fuse = 0;
     ring.cancel();
     ring = NO_TELEGRAPH;
   };
 
   const arm = (): void => {
     fsm.go('armed');
-    fuse = 0;
-    beepLeft = 0;
+    s.fuse = 0;
+    // Arming is heard at once.
+    s.beepPhase = 1;
     stream.reset();
     sayOwned(ctx, 'tickTelegraph', actor.aimPoint, actor.id, 1, 1, 2);
     ringOptions.position.copy(actor.position);
@@ -296,7 +304,7 @@ function createTick(ctx: GameContext, actor: EnemyActor): TickBehavior {
       return fsm.state;
     },
     get fuse(): number {
-      return fuse;
+      return s.fuse;
     },
 
     onSpawn(): void {
@@ -305,13 +313,13 @@ function createTick(ctx: GameContext, actor: EnemyActor): TickBehavior {
       flash.reset();
       stream.reset();
       drive.set(0, 0, 0);
-      fuse = 0;
-      pulse = 0;
-      hurtGap = 0;
-      loopLeft = 0;
-      clock = hash01(actor.id, 1) * 10;
-      beepLeft = 0.2 + hash01(actor.id, 2) * beepSlow;
-      idleLeft = 1 + hash01(actor.id, 3) * 3;
+      s.fuse = 0;
+      s.pulse = 0;
+      s.hurtGap = 0;
+      s.loopLeft = 0;
+      s.clock = hash01(actor.id, 1) * 10;
+      s.beepPhase = hash01(actor.id, 2) * 0.8;
+      s.idleLeft = 1 + hash01(actor.id, 3) * 3;
       ring = NO_TELEGRAPH;
       rollLoop = NO_LOOP;
       // A resting pose that shows plates, studs and spikes from every side.
@@ -321,12 +329,12 @@ function createTick(ctx: GameContext, actor: EnemyActor): TickBehavior {
 
     update(dt: number): void {
       fsm.tick(dt);
-      clock += dt;
-      if (hurtGap > 0) hurtGap -= dt;
+      s.clock += dt;
+      if (s.hurtGap > 0) s.hurtGap -= dt;
       const player = ctx.player;
       const dx = player.position.x - actor.position.x;
       const dz = player.position.z - actor.position.z;
-      const distance = Math.hypot(dx, dz);
+      const distance = Math.sqrt(dx * dx + dz * dz);
       const stunned = actor.stun > 0;
       const armed = fsm.state === 'armed';
 
@@ -340,26 +348,26 @@ function createTick(ctx: GameContext, actor: EnemyActor): TickBehavior {
       }
       ctx.enemies.moveGround(actor, drive, dt);
       // Against a wall the intent must not wind up beyond what the floor allowed.
-      const achieved = Math.hypot(actor.velocity.x, actor.velocity.z);
-      const wanted = Math.hypot(drive.x, drive.z);
+      const achieved = Math.sqrt(actor.velocity.x * actor.velocity.x + actor.velocity.z * actor.velocity.z);
+      const wanted = Math.sqrt(drive.x * drive.x + drive.z * drive.z);
       if (wanted > achieved + 3 && wanted > 0) drive.multiplyScalar((achieved + 3) / wanted);
       roll(dt);
 
       // --- voice: beeps and core pulses that speed up as it closes in ---
+      // The phase fills by dt / interval, so the rhythm follows the distance at once, not one beep late.
       const closeness = 1 - clamp((distance - triggerRange) / (beepRange - triggerRange), 0, 1);
-      beepLeft -= dt;
-      if (beepLeft <= 0) {
-        const interval = armed ? beepFast : lerp(beepSlow, beepFast * 2, closeness * closeness);
-        beepLeft = Math.max(interval, beepLeft + interval);
-        pulse = 1;
+      s.beepPhase += dt / (armed ? beepFast : lerp(beepSlow, beepFast * 2, closeness));
+      if (s.beepPhase >= 1) {
+        s.beepPhase = s.beepPhase < 2 ? s.beepPhase - 1 : 0;
+        s.pulse = 1;
         if (closeness > 0 || armed) {
           sayOwned(ctx, 'tickBeep', actor.aimPoint, actor.id, 0.45 + 0.55 * closeness, armed ? 1.5 : 0.9 + 0.4 * closeness, armed ? 2 : 0);
         }
       }
       if (closeness <= 0) {
-        idleLeft -= dt;
-        if (idleLeft <= 0) {
-          idleLeft = 3.5 + ctx.cosmeticRng.next() * 3.5;
+        s.idleLeft -= dt;
+        if (s.idleLeft <= 0) {
+          s.idleLeft = 3.5 + ctx.cosmeticRng.next() * 3.5;
           sayOwned(ctx, 'tickIdle', actor.aimPoint, actor.id, 0.7, 1, 0);
         }
       }
@@ -367,11 +375,11 @@ function createTick(ctx: GameContext, actor: EnemyActor): TickBehavior {
         loopOptions.position = actor.aimPoint;
         loopOptions.owner = actor.id;
         rollLoop = ctx.audio.loop('tickRoll', loopOptions);
-        loopLeft = 0;
+        s.loopLeft = 0;
       }
-      loopLeft -= dt;
-      if (rollLoop.active && loopLeft <= 0) {
-        loopLeft = LOOP_REFRESH;
+      s.loopLeft -= dt;
+      if (rollLoop.active && s.loopLeft <= 0) {
+        s.loopLeft = LOOP_REFRESH;
         const rolling = clamp(achieved / Math.max(actor.speed, 1), 0, 1);
         rollLoop.setPosition(actor.aimPoint);
         rollLoop.setVolume(0.15 + rolling * 0.75, LOOP_REFRESH);
@@ -384,14 +392,14 @@ function createTick(ctx: GameContext, actor: EnemyActor): TickBehavior {
         if (!stunned && level && distance <= triggerRange && ctx.enemies.canAttack && ctx.enemies.hasLineOfSight(actor.id)) arm();
       } else {
         // A stunned tick holds its breath: the fuse only burns while it is in control of itself.
-        if (!stunned) fuse += dt;
+        if (!stunned) s.fuse += dt;
         ring.setPosition(actor.position);
-        ring.setProgress(clamp(fuse / fuseSeconds, 0, 1));
+        ring.setProgress(clamp(s.fuse / fuseSeconds, 0, 1));
         if (stream.due(dt)) {
-          fxOptions().scale = 1 + (fuse / fuseSeconds) * 0.6;
+          fxOptions().scale = 1 + (s.fuse / fuseSeconds) * 0.6;
           puff(ctx, 'tickArm', actor.aimPoint);
         }
-        if (fuse >= fuseSeconds) {
+        if (s.fuse >= fuseSeconds) {
           // The player may have died a moment ago in this very substep: then nothing goes off.
           if (!ctx.enemies.canAttack) {
             disarm();
@@ -412,23 +420,23 @@ function createTick(ctx: GameContext, actor: EnemyActor): TickBehavior {
     animate(dt: number): void {
       // Standing down: the fuse is off (the manager already removed the ring and cut the sounds).
       if (fsm.state === 'armed') disarm();
-      clock += dt;
+      s.clock += dt;
       drive.set(0, 0, 0);
       actor.velocity.set(0, 0, 0);
       rollLoop = NO_LOOP;
       // A slow heartbeat instead of the beeps.
-      beepLeft -= dt;
-      if (beepLeft <= 0) {
-        beepLeft = beepSlow * 1.6;
-        pulse = 0.6;
+      s.beepPhase += dt / (beepSlow * 1.6);
+      if (s.beepPhase >= 1) {
+        s.beepPhase = 0;
+        s.pulse = 0.6;
       }
       pose(dt);
     },
 
     onDamaged(): void {
       flash.hit(1);
-      if (hurtGap <= 0) {
-        hurtGap = HURT_SOUND_GAP;
+      if (s.hurtGap <= 0) {
+        s.hurtGap = HURT_SOUND_GAP;
         sayOwned(ctx, 'tickHurt', actor.aimPoint, actor.id, 0.9, 1, 1);
       }
     },
@@ -444,8 +452,8 @@ function createTick(ctx: GameContext, actor: EnemyActor): TickBehavior {
 
     onDespawn(): void {
       fsm.reset('roll');
-      fuse = 0;
-      pulse = 0;
+      s.fuse = 0;
+      s.pulse = 0;
       flash.reset();
       drive.set(0, 0, 0);
       ring = NO_TELEGRAPH;

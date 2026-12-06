@@ -59,8 +59,13 @@ export interface SpatialHash {
 
 export function createSpatialHash(): SpatialHash {
   const heads = new Int16Array(BUCKETS).fill(-1);
-  /** Bodies of the last rebuild by insertion index (the chain links are indices into it). */
+  /**
+   * Bodies of the last rebuild by insertion index (the chain links are indices into it). Only the first
+   * `used` entries count: the array is never shortened, because a JS array that is emptied and refilled
+   * every substep allocates a new backing store every substep.
+   */
   const items: SpatialBody[] = [];
+  let used = 0;
   let maxRadius = 0;
 
   const hash: SpatialHash = {
@@ -70,8 +75,8 @@ export function createSpatialHash(): SpatialHash {
 
     rebuild(bodies: readonly SpatialBody[], count: number): void {
       heads.fill(-1);
-      for (let i = 0; i < items.length; i++) (items[i] as SpatialBody).hashed = false;
-      items.length = 0;
+      for (let i = 0; i < used; i++) (items[i] as SpatialBody).hashed = false;
+      used = 0;
       maxRadius = 0;
       const n = Math.min(count, bodies.length, MAX_ENEMIES);
       for (let i = 0; i < n; i++) {
@@ -83,8 +88,8 @@ export function createSpatialHash(): SpatialHash {
         const cx = Math.floor(x / CELL_SIZE);
         const cz = Math.floor(z / CELL_SIZE);
         const b = bucketOf(cx, cz);
-        const index = items.length;
-        items.push(body);
+        const index = used;
+        items[used++] = body;
         body.cellX = cx;
         body.cellZ = cz;
         body.hashNext = heads[b] as number;
@@ -98,13 +103,17 @@ export function createSpatialHash(): SpatialHash {
       out.x = 0;
       out.y = 0;
       out.z = 0;
-      if (self.isBoss || items.length === 0) return out;
+      if (self.isBoss || used === 0) return out;
       const sizeAware = !(radius > 0);
+      // reach = hulls * (r1 + r2) + gap covers both modes with plain arithmetic. (A `mode ? sum : radius`
+      // would make the engine box the computed sum on every call to match the parameter's representation.)
+      const hulls = sizeAware ? 1 : 0;
+      const gap = sizeAware ? PERSONAL_SPACE : radius;
       const sx = self.position.x;
       const sz = self.position.z;
       if (!(sx === sx && sz === sz)) return out;
       const sy = self.aimPoint.y;
-      const reachMax = (sizeAware ? self.radius + maxRadius + PERSONAL_SPACE : radius) + STALE_MARGIN;
+      const reachMax = hulls * (self.radius + maxRadius) + gap + STALE_MARGIN;
       const x0 = Math.floor((sx - reachMax) / CELL_SIZE);
       const x1 = Math.floor((sx + reachMax) / CELL_SIZE);
       const z0 = Math.floor((sz - reachMax) / CELL_SIZE);
@@ -122,7 +131,7 @@ export function createSpatialHash(): SpatialHash {
             const dy = other.aimPoint.y - sy;
             const tall = (other.height + self.height) * 0.5 + 0.3;
             if (dy > tall || dy < -tall) continue;
-            const reach = sizeAware ? self.radius + other.radius + PERSONAL_SPACE : radius;
+            const reach = hulls * (self.radius + other.radius) + gap;
             let dx = sx - other.position.x;
             let dz = sz - other.position.z;
             const d2 = dx * dx + dz * dz;

@@ -68,7 +68,8 @@ export function facingError(yaw: number, dx: number, dz: number): number {
 export function accelerateXZ(velocity: THREE.Vector3, tx: number, tz: number, accel: number, dt: number): THREE.Vector3 {
   const dx = tx - velocity.x;
   const dz = tz - velocity.z;
-  const need = Math.hypot(dx, dz);
+  // Math.sqrt, not Math.hypot: hypot allocates on every call in V8, and this runs per actor per substep.
+  const need = Math.sqrt(dx * dx + dz * dz);
   const step = accel * dt;
   if (need <= step || need < 1e-9) {
     velocity.x = tx;

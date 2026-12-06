@@ -155,12 +155,15 @@ export function createEnemySystem(ctx: GameContext): EnemySystem {
   let cleanupTotal = 0;
   let cleanupDone = 0;
 
-  // Snapshot of `live` for the update loop (actors die and spawn while it runs).
+  // Snapshot of `live` for the update loop (actors die and spawn while it runs). The arrays are never
+  // shortened: emptying and refilling a JS array every substep would allocate its storage every substep.
   const order: ManagedActor[] = [];
   const orderIds: number[] = [];
+  let orderCount = 0;
   // The same for killAll(), which a listener may call from inside the update loop.
   const sweep: ManagedActor[] = [];
   const sweepIds: number[] = [];
+  let sweepCount = 0;
 
   // Re-entrancy: a death can damage or kill another enemy from inside a listener. Results, world-kill
   // infos and event payloads are therefore taken from small stacks, one entry per nesting level.
@@ -537,7 +540,9 @@ export function createEnemySystem(ctx: GameContext): EnemySystem {
       lastFlashAt = now;
       const eye = ctx.camera.position;
       flashDir.set(sky.x - eye.x, sky.y - eye.y, sky.z - eye.z);
-      const distance = Math.hypot(strikeAt.x - eye.x, strikeAt.z - eye.z);
+      const eyeX = strikeAt.x - eye.x;
+      const eyeZ = strikeAt.z - eye.z;
+      const distance = Math.sqrt(eyeX * eyeX + eyeZ * eyeZ);
       safeNormalize(flashDir, 0, 1, 0);
       const intensity = ARRIVAL_FLASH_MAX * clamp(1.15 - distance / 90, 0.35, 1) * (heavy ? 1 : 0.8);
       ctx.render.lightningFlash(Math.min(ARRIVAL_FLASH_MAX, intensity), flashDir);
@@ -729,7 +734,8 @@ export function createEnemySystem(ctx: GameContext): EnemySystem {
     },
 
     queryRadius(center: Vec3Like, radius: number, out: EnemyHandle[]): number {
-      out.length = 0;
+      // Written by index and cut to size afterwards: a caller's reused array keeps its storage.
+      let count = 0;
       const r2 = radius * radius;
       for (let i = 0; i < live.length; i++) {
         const actor = live[i] as ManagedActor;
@@ -738,9 +744,10 @@ export function createEnemySystem(ctx: GameContext): EnemySystem {
         const dx = a.x - center.x;
         const dy = a.y - center.y;
         const dz = a.z - center.z;
-        if (dx * dx + dy * dy + dz * dz <= r2) out.push(actor);
+        if (dx * dx + dy * dy + dz * dz <= r2) out[count++] = actor;
       }
-      return out.length;
+      if (out.length !== count) out.length = count;
+      return count;
     },
 
     kill(enemyId: number, opts: EnemyKillOptions = NO_KILL_OPTIONS): boolean {
@@ -753,14 +760,14 @@ export function createEnemySystem(ctx: GameContext): EnemySystem {
     killAll(silent = false): number {
       let count = 0;
       // Over a snapshot with ids: deaths remove entries, and listeners may kill or spawn others.
-      sweep.length = 0;
-      sweepIds.length = 0;
+      sweepCount = 0;
       for (let i = 0; i < live.length; i++) {
         const actor = live[i] as ManagedActor;
-        sweep.push(actor);
-        sweepIds.push(actor.id);
+        sweep[sweepCount] = actor;
+        sweepIds[sweepCount] = actor.id;
+        sweepCount++;
       }
-      for (let i = 0; i < sweep.length; i++) {
+      for (let i = 0; i < sweepCount; i++) {
         const actor = sweep[i] as ManagedActor;
         if (!actor.inScene || actor.id !== sweepIds[i] || !actor.alive) continue;
         worldKill(actor, silent);
@@ -774,8 +781,7 @@ export function createEnemySystem(ctx: GameContext): EnemySystem {
         }
         if (live.length === 0) cleanupLeft = 0;
       }
-      sweep.length = 0;
-      sweepIds.length = 0;
+      sweepCount = 0;
       return count;
     },
 
@@ -892,10 +898,8 @@ export function createEnemySystem(ctx: GameContext): EnemySystem {
       live.length = 0;
       byId.clear();
       tokens.releaseAll();
-      order.length = 0;
-      orderIds.length = 0;
-      sweep.length = 0;
-      sweepIds.length = 0;
+      orderCount = 0;
+      sweepCount = 0;
       bossActor = null;
       aliveTotal = 0;
       aliveWave = 0;
@@ -925,16 +929,16 @@ export function createEnemySystem(ctx: GameContext): EnemySystem {
       spatial.rebuild(live, live.length);
       spatialDirty = false;
 
-      order.length = 0;
-      orderIds.length = 0;
+      orderCount = 0;
       for (let i = 0; i < live.length; i++) {
         const actor = live[i] as ManagedActor;
-        order.push(actor);
-        orderIds.push(actor.id);
+        order[orderCount] = actor;
+        orderIds[orderCount] = actor.id;
+        orderCount++;
       }
       const decay = Math.exp(-KNOCK_DECAY * step);
 
-      for (let i = 0; i < order.length; i++) {
+      for (let i = 0; i < orderCount; i++) {
         const actor = order[i] as ManagedActor;
         const id = orderIds[i] as number;
         // Gone (or gone and already reused for another spawn) since the snapshot was taken.
@@ -983,8 +987,7 @@ export function createEnemySystem(ctx: GameContext): EnemySystem {
         if (actor.inScene && actor.id === id && actor.alive) cull(actor);
         if (epoch !== startedIn) return;
       }
-      order.length = 0;
-      orderIds.length = 0;
+      orderCount = 0;
 
       if (cleanupLeft > 0) runCleanup(playerDt);
       tokens.expire(clock, TOKEN_TIMEOUT_SECONDS);

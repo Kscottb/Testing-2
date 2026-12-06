@@ -55,7 +55,7 @@ cannot finish cleanly in one session is split into smaller parts first.
 2. **Baseline gates** (must be green before anything starts): `npx tsc --noEmit`, `npx vitest run`,
    `npm run build`, `node tools/smoke.mjs --mode dist`.
 3. **Launch the two systems of this push**, each as its own run of `build/sh-build-system.workflow.js` with
-   `args: { key, done: [systems already built], scratch }`. Keys: `world`, `render`, `player`,
+   `args: { key, done: [systems already built], peer: <key of the other system of this push>, scratch }`. Keys: `world`, `render`, `player`,
    `enemies-core`, `weapons`, `enemies-elite`, `director`, `boss`, `ui`, `audio`.
 4. **When a system reports back**: save its report as `build/<key>.report.json`, mark it in the tables here,
    commit and push. While the builds run, commit and push a snapshot of the tree every 25 minutes or so, so

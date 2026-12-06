@@ -58,6 +58,12 @@ const doneText = done.length
   ? 'these systems are already the real implementations: ' + done.join(', ') + ' (plus core, physics and nav, which are finished foundation code)'
   : 'only core, physics and nav are finished foundation code so far'
 
+// Set args.peer to the key of the system that is being built at the same time in the same working tree.
+const peer = args && args.peer
+const peerText = peer && M[peer]
+  ? ' Another engineer is building the ' + M[peer].role + ' system in the same working tree at the same time as you: its files change under you and can be broken for a minute in mid-edit. If the game fails to boot, a test outside your directory fails or the type-check reports a file outside your directory, wait a minute and try again before you conclude anything, and never edit their files.'
+  : ''
+
 // Set args.handover when a previous run of this key was interrupted: a few lines on the state it left behind.
 const handover = (args && args.handover) || ''
 const handoverLines = handover
@@ -82,7 +88,7 @@ const PROMPT = [
   '4. What you replace: ' + m.stub + ' , and the data tables you read or tune in src/data/.',
   '5. src/core/debug.ts (the window.__SH debug API) and tools/harness.mjs, so you can drive the real game in a headless browser.',
   '',
-  'STATE OF THE REPO: ' + doneText + '. Every other system is still a tiny gray-box stub that only satisfies the interface (a stub fx system draws nothing, a stub audio system is silent, the stub world is a flat floor with a few boxes). Code only against the contract, never against the internals of a stub or of another system.',
+  'STATE OF THE REPO: ' + doneText + '. Every other system is still a tiny gray-box stub that only satisfies the interface (it does the minimum: a placeholder shape or nothing on screen, no sound, a few lines of text for the HUD). Code only against the contract, never against the internals of a stub or of another system.' + peerText,
   '',
   'YOU OWN: ' + m.owns + ' . Edit nothing else (brief section 7). Your dev-server port is ' + m.port + ' . Your scratch directory is ' + scratch + ' (create it; all temporary files and screenshots go there).',
   ...handoverLines,

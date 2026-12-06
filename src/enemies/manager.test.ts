@@ -9,7 +9,7 @@ import type { EnemyActor, EnemyBehavior, EnemyHandle } from '../core/types';
 import { ENEMIES } from '../data/enemies';
 import { STUN_MELEE_SECONDS, STUN_RAIL_SECONDS } from './damage';
 import { ARRIVAL_FLASH_MAX, BOSS_CLEANUP_SECONDS, LOS_INTERVAL_SECONDS } from './index';
-import { createEnemyRig, scriptedKind } from './testkit';
+import { ZONE_SPLIT_X, createEnemyRig, scriptedKind } from './testkit';
 import type { EnemyRig, RigEvent } from './testkit';
 
 const killedOf = (rig: EnemyRig, id?: number): RigEvent[] =>
@@ -279,6 +279,31 @@ describe('each substep', () => {
     expect(a.stun).toBe(0);
     expect(a.knock.length()).toBeLessThan(0.05);
     expect(a.zone).toBe('deck');
+  });
+
+  it('follows an enemy from zone to zone in the substep it crosses the boundary', () => {
+    const kind = scriptedKind('skitter');
+    const rig = createEnemyRig({ kinds: [kind] });
+    const born = rig.spawn('skitter', ZONE_SPLIT_X + 3, 3, { instant: true })!;
+    expect(born.zone).toBe('refinery');
+    const handle = rig.spawn('skitter', ZONE_SPLIT_X - 1, 3, { instant: true })!;
+    const a = kind.actors.get(handle.id)!;
+    rig.step();
+    expect(handle.zone).toBe('deck');
+    a.position.x = ZONE_SPLIT_X + 0.01;
+    rig.step();
+    expect(handle.zone).toBe('refinery');
+    // Exactly on the line the world decides, not the cached rectangle.
+    a.position.x = ZONE_SPLIT_X;
+    rig.step();
+    expect(handle.zone).toBe('refinery');
+    a.position.x = ZONE_SPLIT_X - 0.01;
+    rig.step();
+    expect(handle.zone).toBe('deck');
+    a.position.set(-12, 0, -30);
+    rig.step();
+    expect(handle.zone).toBe('deck');
+    expect(handle.alive).toBe(true);
   });
 
   it('calls update while enemies may attack and animate while they may not', () => {

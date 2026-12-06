@@ -53,8 +53,11 @@ const ACCEL = 15;
 const TURN_RATE = 6.5;
 /** Speed factor while the fuse burns: it still closes in, but the player can back out of the blast. */
 const ARMED_SPEED = 0.5;
-/** It only arms when the player is roughly on its level (not for someone on a walkway above). */
-const ARM_HEIGHT = 2.2;
+/**
+ * It arms for a player whose centre is at most this far above or below its own: someone standing on a
+ * cargo container (2.3 m) is still caught by the blast from underneath, someone on a walkway is not.
+ */
+const ARM_HEIGHT = 3;
 /** Loop volume / pitch are refreshed this often, not every substep. */
 const LOOP_REFRESH = 0.1;
 const HURT_SOUND_GAP = 0.15;
@@ -371,19 +374,22 @@ function createTick(ctx: GameContext, actor: EnemyActor): TickBehavior {
           sayOwned(ctx, 'tickIdle', actor.aimPoint, actor.id, 0.7, 1, 0);
         }
       }
-      if (!rollLoop.active && ctx.audio.unlocked) {
-        loopOptions.position = actor.aimPoint;
-        loopOptions.owner = actor.id;
-        rollLoop = ctx.audio.loop('tickRoll', loopOptions);
-        s.loopLeft = 0;
-      }
+      // One look at the loop every LOOP_REFRESH: start it when it is missing (audio was just unlocked,
+      // or the mixer had no voice to spare a moment ago), steer it when it runs.
       s.loopLeft -= dt;
-      if (rollLoop.active && s.loopLeft <= 0) {
+      if (s.loopLeft <= 0) {
         s.loopLeft = LOOP_REFRESH;
-        const rolling = clamp(achieved / Math.max(actor.speed, 1), 0, 1);
-        rollLoop.setPosition(actor.aimPoint);
-        rollLoop.setVolume(0.15 + rolling * 0.75, LOOP_REFRESH);
-        rollLoop.setPitch(0.75 + rolling * 0.5);
+        if (!rollLoop.active && ctx.audio.unlocked) {
+          loopOptions.position = actor.aimPoint;
+          loopOptions.owner = actor.id;
+          rollLoop = ctx.audio.loop('tickRoll', loopOptions);
+        }
+        if (rollLoop.active) {
+          const rolling = clamp(achieved / Math.max(actor.speed, 1), 0, 1);
+          rollLoop.setPosition(actor.aimPoint);
+          rollLoop.setVolume(0.15 + rolling * 0.75, LOOP_REFRESH);
+          rollLoop.setPitch(0.75 + rolling * 0.5);
+        }
       }
 
       // --- the bomb ---

@@ -49,7 +49,7 @@ export const ENEMIES: Readonly<Record<EnemyType, EnemyDef>> = {
     hp: 90,
     speed: 4,
     radius: 0.75,
-    height: 1.5,
+    height: 1.9,
     flying: false,
     hoverMin: 0,
     hoverMax: 0,

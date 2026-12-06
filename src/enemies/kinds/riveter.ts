@@ -296,8 +296,12 @@ function createRiveter(ctx: GameContext, actor: EnemyActor): RiveterBehavior {
   };
   let hoverLoop: LoopHandle = NO_LOOP;
 
-  /** Aim point, hit spheres and meshes from position / yaw / the pose channels. */
-  const pose = (dt: number): void => {
+  // The pose is computed in three short steps rather than one long function: the engine only inlines
+  // the small vector and maths helpers into a caller of modest size, and every call it does not inline
+  // boxes its fractional arguments on the heap.
+
+  /** Aim point, hit spheres and root from position / yaw / hover. */
+  const place = (): void => {
     const p = actor.position;
     const sin = Math.sin(actor.yaw);
     const cos = Math.cos(actor.yaw);
@@ -312,8 +316,12 @@ function createRiveter(ctx: GameContext, actor: EnemyActor): RiveterBehavior {
 
     actor.root.position.copy(p);
     actor.root.rotation.y = actor.yaw;
+  };
 
-    // Bank into the strafe, lean into acceleration, jolt when hit.
+  /** Hull and guns: bank into the strafe, lean into acceleration, jolt when hit. */
+  const poseHull = (dt: number): void => {
+    const sin = Math.sin(actor.yaw);
+    const cos = Math.cos(actor.yaw);
     const v = actor.velocity;
     const lateral = v.x * cos - v.z * sin;
     const forward = -v.x * sin - v.z * cos;
@@ -321,22 +329,27 @@ function createRiveter(ctx: GameContext, actor: EnemyActor): RiveterBehavior {
     s.lean = damp(s.lean, clamp(-forward * 0.05, -0.25, 0.25), 6, dt);
     s.flinch = s.flinch > 0.004 ? s.flinch * Math.exp(-9 * dt) : 0;
     s.recoil = s.recoil > 0.004 ? s.recoil * Math.exp(-18 * dt) : 0;
-    const hit = flash.update(dt);
     frame.position.set(0, s.lift, 0);
     frame.rotation.set(s.lean + s.flinch * 0.22 + s.recoil * 0.04, Math.sin(s.clock * 0.9 + s.phase * 6) * 0.03, s.bank + Math.sin(s.clock * 1.3 + s.phase * 9) * 0.025);
-
     guns.rotation.x = s.gunPitch;
     guns.position.z = GUN_PIVOT_Z + s.recoil * 0.09;
+  };
 
-    // The eye follows its target within the socket, swells and burns as the burst builds, and dims
-    // for a blink when the hull is hit.
+  /**
+   * Eye, lights and plume: the eye follows its target within the socket, swells and burns as the burst
+   * builds, and dims for a blink when the hull is hit.
+   */
+  const poseLights = (dt: number): void => {
+    const p = actor.position;
+    const v = actor.velocity;
+    const hit = flash.update(dt);
     const target = ctx.player.center;
     const ex = target.x - p.x;
     const ez = target.z - p.z;
     const range = Math.sqrt(ex * ex + ez * ez);
     if (range > 0.5) {
       s.look = damp(s.look, clamp(angleDelta(actor.yaw, dirToYaw(ex, ez)), -EYE_TRAVEL, EYE_TRAVEL), 8, dt);
-      s.gaze = damp(s.gaze, clamp(Math.atan2(target.y - (cy + EYE_Y), range), -EYE_TRAVEL, EYE_TRAVEL), 8, dt);
+      s.gaze = damp(s.gaze, clamp(Math.atan2(target.y - (p.y + s.lift + EYE_Y), range), -EYE_TRAVEL, EYE_TRAVEL), 8, dt);
     }
     eye.rotation.set(s.gaze - s.lean, s.look, 0);
     eye.scale.setScalar(1 + s.flare * 0.16);
@@ -346,6 +359,13 @@ function createRiveter(ctx: GameContext, actor: EnemyActor): RiveterBehavior {
     const flicker = 0.85 + 0.15 * Math.sin(s.clock * 47 + s.phase * 20) + 0.08 * Math.sin(s.clock * 113);
     plume.scale.set(1 + thrust * 0.25, (0.8 + thrust * 0.6) * flicker, 1 + thrust * 0.25);
     setGlow(plumeGlow, def.accent, PLUME_GLOW * flicker * (0.8 + thrust * 0.6));
+  };
+
+  /** Aim point, hit spheres and meshes from position / yaw / the pose channels. */
+  const pose = (dt: number): void => {
+    place();
+    poseHull(dt);
+    poseLights(dt);
   };
 
   /** World position of the muzzle of one barrel (side +1 right, -1 left) into `out`. */
@@ -508,19 +528,22 @@ function createRiveter(ctx: GameContext, actor: EnemyActor): RiveterBehavior {
       s.gunPitch = damp(s.gunPitch, sees ? clamp(Math.atan2(drop, Math.max(distance, 1)), -0.6, 0.6) : 0, 9, dt);
 
       // --- voice ---
-      if (!hoverLoop.active && ctx.audio.unlocked) {
-        loopOptions.position = actor.aimPoint;
-        loopOptions.owner = actor.id;
-        hoverLoop = ctx.audio.loop('riveterHover', loopOptions);
-        s.loopLeft = 0;
-      }
+      // One look at the loop every LOOP_REFRESH: start it when it is missing (audio was just unlocked,
+      // or the mixer had no voice to spare a moment ago), steer it when it runs.
       s.loopLeft -= dt;
-      if (hoverLoop.active && s.loopLeft <= 0) {
+      if (s.loopLeft <= 0) {
         s.loopLeft = LOOP_REFRESH;
-        const thrust = clamp(achieved / Math.max(actor.speed, 1), 0, 1);
-        hoverLoop.setPosition(actor.aimPoint);
-        hoverLoop.setVolume(0.45 + thrust * 0.35, LOOP_REFRESH);
-        hoverLoop.setPitch(0.92 + thrust * 0.18);
+        if (!hoverLoop.active && ctx.audio.unlocked) {
+          loopOptions.position = actor.aimPoint;
+          loopOptions.owner = actor.id;
+          hoverLoop = ctx.audio.loop('riveterHover', loopOptions);
+        }
+        if (hoverLoop.active) {
+          const thrust = clamp(achieved / Math.max(actor.speed, 1), 0, 1);
+          hoverLoop.setPosition(actor.aimPoint);
+          hoverLoop.setVolume(0.45 + thrust * 0.35, LOOP_REFRESH);
+          hoverLoop.setPitch(0.92 + thrust * 0.18);
+        }
       }
       if (attack.state === 'idle') {
         s.idleLeft -= dt;

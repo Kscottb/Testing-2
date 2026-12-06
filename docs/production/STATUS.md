@@ -121,7 +121,7 @@ two and a half hours when the push began, and both builds were cut off 75 minute
 | weapons | stub |
 | combat | built (141 unit tests; smoke and god-mode campaign pass) |
 | director | stub |
-| enemies (manager + skitter, tick, riveter) | stub |
+| enemies (manager + skitter, tick, riveter) | built (167 unit tests; smoke passes; the other four kinds still use the placeholder) |
 | enemies (wasp, lancer, bulwark) | stub |
 | boss (conductor) | stub |
 | fx | built (44 unit tests; smoke passes) |

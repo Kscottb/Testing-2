@@ -4,6 +4,7 @@
  */
 import * as THREE from 'three';
 import type {
+  Aabb,
   DamageInfo,
   DamageResult,
   EnemyActor,
@@ -29,6 +30,8 @@ interface ManagerFields {
   inScene: boolean;
   /** A behaviour call threw: the slot is retired instead of being pooled again. */
   broken: boolean;
+  /** The rectangle of `zone` (null with it): while the actor stays inside, the zone needs no lookup. */
+  zoneBox: Readonly<Aabb> | null;
   /** Seconds of arrival telegraph left (world clock). */
   arrival: number;
   /** Seconds of corpse time left (player clock). */
@@ -97,6 +100,7 @@ export function makeActor(type: EnemyType, def: Readonly<EnemyDef>, kind: EnemyK
     target: null,
     inScene: false,
     broken: false,
+    zoneBox: null,
     arrival: 0,
     corpse: 0,
     los: false,

@@ -40,8 +40,11 @@ const TURN_RATE = 9;
 const FACE_RATE = 12;
 /** Closest distance worth a leap; nearer than this it walks in and bites. */
 const LEAP_MIN_RANGE = 2.6;
-/** Height difference to the player beyond which it does not leap / cannot bite. */
-const LEAP_MAX_RISE = 2.2;
+/**
+ * Height difference to the player beyond which it does not leap / cannot bite. The leap limit clears a
+ * cargo container (2.3 m), the perch a player reaches first.
+ */
+const LEAP_MAX_RISE = 2.8;
 const BITE_MAX_RISE = 1.3;
 /** Flight time limits of a leap in seconds. */
 const LEAP_MIN_TIME = 0.3;

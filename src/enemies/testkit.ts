@@ -190,6 +190,9 @@ export interface EnemyRig {
   fxIds(prefix?: string): string[];
 }
 
+/** The test world is 'deck' west of this X and 'refinery' east of it (two rectangles, as in the game). */
+export const ZONE_SPLIT_X = 24;
+
 /** The floor of the test world: top at y = 0, 80 x 80 m. */
 const FLOOR: BoxDesc = { minX: -40, minY: -1, minZ: -40, maxX: 40, maxY: 0, maxZ: 40 };
 
@@ -227,6 +230,10 @@ export function createEnemyRig(options: RigOptions = {}): EnemyRig {
   const order: string[] = [];
   const bus = createEventBus();
   const world = { killY: -12 };
+  const zones = [
+    { id: 'deck', aabb: { ...bounds, maxX: ZONE_SPLIT_X } },
+    { id: 'refinery', aabb: { ...bounds, minX: ZONE_SPLIT_X } },
+  ];
 
   const player: EnemyRig['player'] = {
     position: new THREE.Vector3(0.5, 0, 0.5),
@@ -470,7 +477,9 @@ export function createEnemyRig(options: RigOptions = {}): EnemyRig {
       get killY(): number {
         return world.killY;
       },
-      zoneAt: () => 'deck',
+      zones,
+      zoneAt: (x: number, z: number) =>
+        x < bounds.minX || x > bounds.maxX || z < bounds.minZ || z > bounds.maxZ ? null : x < ZONE_SPLIT_X ? 'deck' : 'refinery',
       groundHeightAt: (x: number, z: number, maxY?: number) => collision.groundHeight(x, z, maxY ?? 100, 0xffff),
     },
     render: {

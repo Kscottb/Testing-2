@@ -316,11 +316,14 @@ describe('skitter', () => {
     expect(second.rig.sounds('skitterAttack')).toHaveLength(1);
   });
 
-  it('keeps pouncing at a player who stands on a ledge instead of waiting underneath', () => {
-    // A crate the floor does not lead onto; he stands near its edge, one metre up.
-    const crate = { minX: -2, minY: 0, minZ: -2, maxX: 3, maxY: 1, maxZ: 3 };
-    const rig = createEnemyRig({ boxes: [crate], seed: { x: 20.5, y: 0, z: 0.5 } });
-    rig.player.position.set(2.2, 1, 0.5);
+  it.each([
+    ['a crate', 1, 3],
+    ['a cargo container', 2.3, 2],
+  ])('keeps pouncing at a player who stands on %s instead of waiting underneath', (_what, top, hits) => {
+    // A block the floor does not lead onto; he stands near its edge.
+    const block = { minX: -2, minY: 0, minZ: -2, maxX: 3, maxY: top, maxZ: 3 };
+    const rig = createEnemyRig({ boxes: [block], seed: { x: 20.5, y: 0, z: 0.5 } });
+    rig.player.position.set(2.2, top, 0.5);
     const actor = rig.spawn('skitter', 14.5, 0.5, { instant: true })!;
     const ai = skitterOf(actor);
     const states = new Set<string>();
@@ -332,7 +335,7 @@ describe('skitter', () => {
       expect(actor.position.x).toBeGreaterThan(2.99);
     }
     expect(states.has('backoff')).toBe(true);
-    expect(rig.player.taken.length).toBeGreaterThanOrEqual(3);
+    expect(rig.player.taken.length).toBeGreaterThanOrEqual(hits);
     for (const hit of rig.player.taken) expect(hit).toMatchObject({ type: 'contact', amount: def.damage });
     expect(rig.game.errors).toEqual([]);
   });
@@ -620,6 +623,19 @@ describe('tick', () => {
     expect(nearest).toBeLessThan(tuning.triggerRange * 0.5);
     expect(below.actor.alive).toBe(true);
     expect(below.rig.combat.explosions).toHaveLength(0);
+  });
+
+  it('goes off underneath a player who stands on a container', () => {
+    const { rig, ai } = setup(6.5, 0.5);
+    rig.player.position.y = 2.3;
+    expect(rig.until(() => ai.state === 'armed', 5)).toBe(true);
+    expect(rig.until(() => rig.combat.explosions.length > 0, tuning.fuse + 0.5)).toBe(true);
+    rig.step();
+    expect(rig.player.taken).toHaveLength(1);
+    const blast = rig.player.taken[0]!;
+    expect(blast.type).toBe('explosion');
+    expect(blast.amount).toBeGreaterThan(ENEMIES.tick.damage * 0.3);
+    expect(blast.amount).toBeLessThan(ENEMIES.tick.damage);
   });
 
   it('starts every life unarmed', () => {

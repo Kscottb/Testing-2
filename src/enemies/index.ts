@@ -22,6 +22,7 @@ import { COL, ENEMY_ARRIVAL_SECONDS, ENEMY_TYPES, MAX_ENEMIES } from '../core/co
 import { clearDamageInfo, clearDamageResult, makeDamageInfo, makeDamageResult, makeFxOptions, makeSoundOptions } from '../core/make';
 import { clamp, dirToYaw, isFiniteVec3, safeNormalize } from '../core/math';
 import type {
+  Aabb,
   BossHandle,
   DamageInfo,
   DamageResult,
@@ -38,6 +39,8 @@ import type {
   LightningOptions,
   TelegraphOptions,
   Vec3Like,
+  ZoneId,
+  ZoneInfo,
 } from '../core/types';
 import { ENEMIES } from '../data/enemies';
 import { EnemyTarget, makeActor } from './actor';
@@ -575,6 +578,30 @@ export function createEnemySystem(ctx: GameContext): EnemySystem {
   };
 
   /** Outside the world or below the kill height -> world kill; a broken position -> silent removal. */
+  const zoneBoxOf = (zone: ZoneId): Readonly<Aabb> | null => {
+    const zones = ctx.world.zones;
+    for (let i = 0; i < zones.length; i++) {
+      const info = zones[i] as ZoneInfo;
+      if (info.id === zone) return info.aabb;
+    }
+    return null;
+  };
+
+  /**
+   * actor.zone from its position. The zone rectangles never move and never overlap, so an actor that is
+   * still strictly inside the rectangle of its zone needs no lookup at all (which also keeps its
+   * coordinates out of a call: a fractional argument to a function the optimiser did not inline costs
+   * a heap number every time).
+   */
+  const refreshZone = (actor: ManagedActor): void => {
+    const p = actor.position;
+    const box = actor.zoneBox;
+    if (box !== null && p.x > box.minX && p.x < box.maxX && p.z > box.minZ && p.z < box.maxZ) return;
+    const zone = ctx.world.zoneAt(p.x, p.z);
+    actor.zone = zone;
+    actor.zoneBox = zone === null ? null : zoneBoxOf(zone);
+  };
+
   const cull = (actor: ManagedActor): void => {
     const p = actor.position;
     if (!isFiniteVec3(p) || !isFiniteVec3(actor.aimPoint)) {
@@ -667,7 +694,8 @@ export function createEnemySystem(ctx: GameContext): EnemySystem {
       actor.phase = 1;
       actor.phaseCount = 1;
       actor.invulnerable = false;
-      actor.zone = ctx.world.zoneAt(position.x, position.z);
+      actor.zoneBox = null;
+      refreshZone(actor);
       actor.arrival = instant ? 0 : ENEMY_ARRIVAL_SECONDS;
       actor.corpse = 0;
       actor.losValid = false;
@@ -978,8 +1006,11 @@ export function createEnemySystem(ctx: GameContext): EnemySystem {
 
         actor.age += step;
         if (actor.stun > 0) actor.stun = actor.stun > step ? actor.stun - step : 0;
-        actor.knock.multiplyScalar(decay);
-        actor.zone = ctx.world.zoneAt(actor.position.x, actor.position.z);
+        const knock = actor.knock;
+        knock.x *= decay;
+        knock.y *= decay;
+        knock.z *= decay;
+        refreshZone(actor);
 
         // Another machine may have killed the player a moment ago, in this very substep.
         can = canAttackNow();

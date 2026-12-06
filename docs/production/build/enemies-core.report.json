@@ -1,0 +1,79 @@
+{
+ "summary": "The enemy manager and the three basic kinds (skitter, tick, riveter) are finished to the frozen contract in /home/user/Testing-2/src/enemies, with all gates green and the system verified in the running game on port 5216.\n\n- **Manager** (`createEnemySystem(ctx)`): pooled actors per kind, the lightning arrival, hit-target registration, hp arithmetic with the kind's damage filter, knockback and stun, death / corpse / despawn, the `enemy:*` and `boss:*` events, attack tokens with fair rotation and automatic release, cached line of sight, separation, both integrators, culling, and the boss-death order. Every behaviour call is wrapped; stand-down switches to `animate`.\n- **Kinds**: skitter (7 meshes; surround, crouch, ballistic leap, bite, recoil), tick (2 meshes; rolls by distance, beeps speed up, arms and explodes, chains with player credit), riveter (4 meshes; holds a range band, strafes, 3-round led bursts on a token after an eye-flare telegraph). The placeholder still serves wasp, lancer, bulwark and conductor, so all ten waves stay playable.\n- **Shared helpers** for the next two engineers: state machine, flow follower and turn-rate steering, aim lead, leap ballistics, pose helpers, feedback wrappers, mesh builder, plus a test rig (`createEnemyRig`, `scriptedKind`).\n- **Late fixes found in the live game**: a player on a 2.3 m cargo container was safe from skitters and ticks. Skitters now pounce up to 2.8 m of rise and ticks arm up to 3 m below the player's centre.\n- **Allocation**: the manager allocates nothing per enemy and substep. The kinds allocate no objects, but number boxing remains (about 100 bytes for a skitter, 20\u2013110 for a tick and 190 for a riveter per enemy and substep while fighting); this is guarded by ceilings in a test rather than removed.\n- **Data table**: tick `beepSlow` 0.7 to 0.6 and `beepRange` 18 to 24; riveter `height` 1.5 to 1.9.\n\nThe running log is /tmp/claude-0/-home-user-Testing-2/6bb73113-d5ad-55b7-9619-608c6eaa77e8/scratchpad/enemies-core/HANDOVER.md.",
+ "files": [
+  "/home/user/Testing-2/src/enemies/index.ts",
+  "/home/user/Testing-2/src/enemies/actor.ts",
+  "/home/user/Testing-2/src/enemies/damage.ts",
+  "/home/user/Testing-2/src/enemies/tokens.ts",
+  "/home/user/Testing-2/src/enemies/spatial.ts",
+  "/home/user/Testing-2/src/enemies/movement.ts",
+  "/home/user/Testing-2/src/enemies/testkit.ts",
+  "/home/user/Testing-2/src/enemies/kinds/index.ts",
+  "/home/user/Testing-2/src/enemies/kinds/placeholder.ts",
+  "/home/user/Testing-2/src/enemies/kinds/skitter.ts",
+  "/home/user/Testing-2/src/enemies/kinds/tick.ts",
+  "/home/user/Testing-2/src/enemies/kinds/riveter.ts",
+  "/home/user/Testing-2/src/enemies/shared/fsm.ts",
+  "/home/user/Testing-2/src/enemies/shared/steer.ts",
+  "/home/user/Testing-2/src/enemies/shared/aim.ts",
+  "/home/user/Testing-2/src/enemies/shared/ballistics.ts",
+  "/home/user/Testing-2/src/enemies/shared/pose.ts",
+  "/home/user/Testing-2/src/enemies/shared/feedback.ts",
+  "/home/user/Testing-2/src/enemies/shared/build.ts",
+  "/home/user/Testing-2/src/enemies/damage.test.ts",
+  "/home/user/Testing-2/src/enemies/tokens.test.ts",
+  "/home/user/Testing-2/src/enemies/spatial.test.ts",
+  "/home/user/Testing-2/src/enemies/manager.test.ts",
+  "/home/user/Testing-2/src/enemies/kinds.test.ts",
+  "/home/user/Testing-2/src/enemies/shared.test.ts",
+  "/home/user/Testing-2/src/enemies/alloc.test.ts",
+  "/home/user/Testing-2/src/data/enemies.ts",
+  "/tmp/claude-0/-home-user-Testing-2/6bb73113-d5ad-55b7-9619-608c6eaa77e8/scratchpad/enemies-core/HANDOVER.md"
+ ],
+ "gates": {
+  "typecheck": "PASS - `npx tsc --noEmit` prints nothing for the whole project; filtered to ^src/enemies/ it is clean.",
+  "unitTests": "PASS - `npx vitest run src/enemies`: 7 files, 167 tests passed, 0 failed (damage 11, tokens 15, spatial 19, manager 57, kinds 42, shared 19, alloc 5). Whole project `npx vitest run`: 36 files, 800 passed, run twice.",
+  "smoke": "PASS - `node tools/smoke.mjs --mode dev --port 5216` as the last step: ok true, 48 checks, 0 failed, exit 0. Port 5216 was free afterwards.",
+  "liveCheck": "PASS - dev mode, port 5216, 960x540, screenshots read back. Each kind front / three-quarter / side / top / pack with AI frozen; skitter crouch, leap, bite, recoil; tick rolling, armed, blast; riveter telegraph, burst, strafe; mixed pack at stormnight. 45 s bot fight (god + bot, waves 1-2, 21 kills): 0 game or console errors. Tick chain: one shot killed 4 ticks 2 m apart, all credited to the player; a tick 7 m away survived. `setWave(10)` with the placeholder boss: boss kill, then `boss:defeated` (sequenceSeconds 5), then five uncredited world kills within 0.5 s, then victory. Restart left alive / spawning / dying / tokens / list at 0. Not re-shot this session: the arrival sheet was regenerated but not looked at, and the 30 m far view was blocked by a gate (an earlier far crop was reviewed instead)."
+ },
+ "contractRequests": [
+  "None required. Observation only: contract queries that take coordinates as plain numbers (`nav.heightAt(x, z)`, `world.zoneAt(x, z)`) cost a heap number per fractional argument whenever the optimiser does not inline the call; Vec3Like overloads would avoid that."
+ ],
+ "judgementCalls": [
+  "Stand-down cancels effects, sounds and tokens only for alive, landed actors. An arriving actor keeps its spawn ring and a staged corpse keeps its effects; the contract says 'every actor', but cancelling those would cut the arrival and the boss death staging the moment a run ends.",
+  "A kind that throws is reported and its slot is never pooled again. A live actor leaves through a silent world kill (so `enemy:killed` still pairs with `enemy:spawned`, score 0); a corpse is just despawned; a throw in `onSpawn` makes `spawn()` return null with no event. A kind whose `create()` throws in `init()` is replaced by the placeholder.",
+  "`enemy:damaged` and `onDamaged` fire only when the hit dealt more than 0. `crit` means a weak-part hit that removed hp. Corpse time is capped at 30 s.",
+  "Boss clean-up kills the enemies that stood at the boss's death in list order, proportionally over 0.6 s of player time, and anything still alive at 0.6 s.",
+  "Token rotation: refused requests queue first-in-first-out while they keep asking (within 0.6 s); a waiter starved for 1.5 s blocks newcomers; held tokens time out after 8 s. Skitter and tick have token cost 0, so only the riveter queues.",
+  "`moveGround` pushes units out of the player's personal space; units off the grid may only move back toward it; bosses are not part of separation.",
+  "Skitter leaps reach up to 2.8 m of rise (clears a 2.3 m container). Under a player it cannot reach it prowls (chase and backoff) instead of idling. A leap never leaves the nav mesh: it drops where the grid ends.",
+  "`solveLeap` gives a climbing leap enough time and gravity to arrive descending rather than overshooting.",
+  "Tick arms only with line of sight, within trigger range horizontally and 3 m vertically (container yes, walkway no). A stunned tick's fuse does not burn. Shot dead it explodes from `onKilled` with the player's credit; a world kill plays the death with no blast.",
+  "Tick-to-tick chains reach about 2.6 m centre to centre with the table's damage, radius and hp under combat's falloff; I left those table values alone.",
+  "Tick beeps run on a phase so the rhythm follows distance immediately. Table rows tuned: tick `beepSlow` 0.7 to 0.6, `beepRange` 18 to 24; riveter `height` 1.5 to 1.9 (true total height above the floor).",
+  "Riveter has four hit spheres: body, eye (weak) and two gun pods (armor). Its eye tracks the player within the socket. It paths with `moveGround`; the hover is cosmetic.",
+  "Glow meshes do not cast shadows; every kind has at least one shadow caster.",
+  "The manager skips the `world.zoneAt` lookup while an actor is strictly inside its zone's rectangle. This is exact because zone rectangles are static and do not overlap.",
+  "Audio loops (`tickRoll`, `riveterHover`) are requested or refreshed at most every 0.1 s, so a mixer without free voices is not asked every substep.",
+  "The kinds' remaining number boxing is accepted and guarded by ceilings (360 bytes fighting, 128 frozen, per enemy and substep) instead of chasing optimiser inlining further.",
+  "The sky flash limiter for arrivals runs on real time and never exceeds 0.15. A flyer's arrival ring sits on the floor under its aim point. A non-finite spawn position is refused and reported at most three times."
+ ],
+ "integrationNotes": [
+  "Registering a kind is one import and one array entry in /home/user/Testing-2/src/enemies/kinds/index.ts. Nothing in the manager needs touching; placeholders fill every type still missing.",
+  "Use /home/user/Testing-2/src/enemies/kinds/riveter.ts (ranged, tokens, projectiles) or skitter.ts (melee, leap) as the template. `create()` builds meshes once per pooled slot; `onSpawn` must reset everything and end with a full pose; `animate` must give a complete pose with the AI frozen.",
+  "Sounds: `sayOwned(...)` for idle / telegraph / attack / hurt; `say(...)` without an owner for `<type>Death` and anything right before a self-kill. Stream effects go through `StreamTicker.due(dt)`. All of these are in /home/user/Testing-2/src/enemies/shared/.",
+  "Tokens: call `ctx.enemies.tryAcquireAttackToken(id)` every substep while wanting to attack (asking again keeps the queue place) and `releaseAttackToken(id)` when done. Use `hasLineOfSight(id)` (cached 0.15 s) for every attack decision.",
+  "Movement: `moveGround(actor, desired, dt)` or `moveFlying(actor, desired, dt, minAltitude)`. Never write `actor.position` except for a scripted arc, and then stay on cells where `nav.heightAt` is finite. `nav.flowDistance(pos)` gives walking metres to the player.",
+  "Boss: spawn with `ctx.enemies.spawn('conductor', ...)` (always instant). `setBossPhase(enemyId, phase)` emits `boss:phase`. Return the death sequence's seconds from `onKilled`; the manager then clears enemy projectiles, emits `boss:defeated` and removes everyone else over 0.6 s. `updateDying(dt, playerDt)` runs during corpse time.",
+  "Per-frame performance rules, measured in V8: no `Math.hypot`; no clear-and-refill arrays (keep the array and a count); keep a kind's per-frame numbers in one state object per actor rather than captured `let`s; split long update or pose functions into short steps that read that object.",
+  "Tests: `createEnemyRig(options)` and `scriptedKind(type, hooks)` in /home/user/Testing-2/src/enemies/testkit.ts. The rig uses the real collision world and nav grid with fakes for everything else; options are `boxes`, `seed`, `kinds`, `resolveExplosions`, `record`. Add a new kind to alloc.test.ts with one more table row.",
+  "Mesh and triangle budget from `SH.budget().enemies` for seven actors: skitters 49 meshes / 3724 triangles, ticks 14 / 6412, riveters 28 / 6776.",
+  "Scratch scripts for re-verification (run from the repo root with `node`) are in /tmp/claude-0/-home-user-Testing-2/6bb73113-d5ad-55b7-9619-608c6eaa77e8/scratchpad/enemies-core: kinds.mjs, action.mjs, mixed.mjs, fight.mjs, perch.mjs."
+ ],
+ "openIssues": [
+  "A player standing well inside a surface the nav grid does not cover (more than about 1 m from a walkable cell, or higher than 2.8 m) cannot be reached by skitters or ticks. Riveters still shoot there; the director may want to weight spawns accordingly.",
+  "The kinds still box numbers each substep (skitter about 100 bytes, tick 20-110, riveter about 190 per enemy while fighting; riveter about 67 frozen). No objects, arrays or closures are allocated.",
+  "At stormnight the dark hulls blend into the unlit floor and the machines read mainly by their accent lights. I left the look as tuned at dusk.",
+  "The tick beep rhythm and the audio mix were checked only through unit tests and sound ids, not by ear."
+ ]
+}

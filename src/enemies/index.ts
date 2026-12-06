@@ -158,6 +158,9 @@ export function createEnemySystem(ctx: GameContext): EnemySystem {
   // Snapshot of `live` for the update loop (actors die and spawn while it runs).
   const order: ManagedActor[] = [];
   const orderIds: number[] = [];
+  // The same for killAll(), which a listener may call from inside the update loop.
+  const sweep: ManagedActor[] = [];
+  const sweepIds: number[] = [];
 
   // Re-entrancy: a death can damage or kill another enemy from inside a listener. Results, world-kill
   // infos and event payloads are therefore taken from small stacks, one entry per nesting level.
@@ -749,14 +752,17 @@ export function createEnemySystem(ctx: GameContext): EnemySystem {
 
     killAll(silent = false): number {
       let count = 0;
-      // Backwards over a snapshot of ids: deaths remove entries, and listeners may kill others.
-      order.length = 0;
-      for (let i = 0; i < live.length; i++) order.push(live[i] as ManagedActor);
-      orderIds.length = 0;
-      for (let i = 0; i < order.length; i++) orderIds.push((order[i] as ManagedActor).id);
-      for (let i = 0; i < order.length; i++) {
-        const actor = order[i] as ManagedActor;
-        if (!actor.inScene || actor.id !== orderIds[i] || !actor.alive) continue;
+      // Over a snapshot with ids: deaths remove entries, and listeners may kill or spawn others.
+      sweep.length = 0;
+      sweepIds.length = 0;
+      for (let i = 0; i < live.length; i++) {
+        const actor = live[i] as ManagedActor;
+        sweep.push(actor);
+        sweepIds.push(actor.id);
+      }
+      for (let i = 0; i < sweep.length; i++) {
+        const actor = sweep[i] as ManagedActor;
+        if (!actor.inScene || actor.id !== sweepIds[i] || !actor.alive) continue;
         worldKill(actor, silent);
         count++;
       }
@@ -768,8 +774,8 @@ export function createEnemySystem(ctx: GameContext): EnemySystem {
         }
         if (live.length === 0) cleanupLeft = 0;
       }
-      order.length = 0;
-      orderIds.length = 0;
+      sweep.length = 0;
+      sweepIds.length = 0;
       return count;
     },
 
@@ -888,6 +894,8 @@ export function createEnemySystem(ctx: GameContext): EnemySystem {
       tokens.releaseAll();
       order.length = 0;
       orderIds.length = 0;
+      sweep.length = 0;
+      sweepIds.length = 0;
       bossActor = null;
       aliveTotal = 0;
       aliveWave = 0;

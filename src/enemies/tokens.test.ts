@@ -39,10 +39,22 @@ describe('token bank', () => {
       for (const id of [4, 3, 2]) {
         if (!bank.holds(id) && bank.tryAcquire(id, 1, 1, now)) turns.push(id);
       }
-      if (frame % 60 === 59) for (const id of [1, 2, 3, 4]) bank.release(id);
+      // Only the holder gives up: release() also means "I no longer want one" and leaves the queue.
+      if (frame % 60 === 59) for (const id of [1, 2, 3, 4]) if (bank.holds(id)) bank.release(id);
     }
     // The first frame queued them as 4, 3, 2 — and that is the order they are served in, again and again.
     expect(turns.slice(0, 6)).toEqual([4, 3, 2, 4, 3, 2]);
+  });
+
+  it('takes a waiting request out of the queue when its owner releases', () => {
+    const bank = createTokenBank();
+    bank.tryAcquire(1, 1, 1, 0);
+    bank.tryAcquire(2, 1, 1, 0);
+    expect(bank.waiting).toBe(1);
+    expect(bank.release(2)).toBe(false);
+    expect(bank.waiting).toBe(0);
+    expect(bank.release(1)).toBe(true);
+    expect(bank.inUse).toBe(0);
   });
 
   it('does not let a newcomer jump the queue when capacity frees up', () => {

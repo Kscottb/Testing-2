@@ -14,16 +14,16 @@ Everything needed to resume is in this folder.
 - Playwright harness in `tools/` (`smoke.mjs`, `campaign.mjs`, `shots.mjs`), including a sandboxed-embed mode.
 - Per-system assignments aligned with the frozen contract (`assign/*.md`), rulings in `BRIEF.md` section 8.
 
-## State of the checks (combat, effects, world and render built; the other eight systems still stubs)
+## State of the checks (combat, effects, world, render, player and the core enemies built; weapons, director, audio and UI still stubs; wasp, lancer, bulwark and the boss still placeholders)
 
 | Check | Result |
 | --- | --- |
 | `npx tsc --noEmit` | passes |
-| `npx vitest run` | 541 of 541 pass |
+| `npx vitest run` | 800 of 800 pass |
 | `npm run build` | passes |
 | `node tools/smoke.mjs --mode dist` | 48 of 48 checks |
 | `node tools/smoke.mjs --mode dist --embed sandbox` | 17 of 17 checks |
-| `node tools/campaign.mjs --mode dist --god 1` | bot reaches victory (10 waves, 510 simulated seconds, no errors) |
+| `node tools/campaign.mjs --mode dist --god 1` | bot reaches victory (10 waves, 528 simulated seconds, no errors) |
 
 Each system's report (contract requests, judgement calls, integration notes, open issues) is saved as
 `build/<system>.report.json` and feeds the integration phase.
@@ -38,8 +38,8 @@ cannot finish cleanly in one session is split into smaller parts first.
 | --- | --- | --- |
 | 0 | foundation, combat, fx | done |
 | 1 | world + render | done (took two runs: the first, on Nov 21, hit the usage limit with both builds in their final checks; the second, on Nov 28, audited and finished them) |
-| 2 | player + enemies-core (manager, skitter, tick, riveter) | next |
-| 3 | weapons + enemies-elite (wasp, lancer, bulwark) | |
+| 2 | player + enemies-core (manager, skitter, tick, riveter) | done (Dec 6, one run) |
+| 3 | weapons + enemies-elite (wasp, lancer, bulwark) | next |
 | 4 | director + boss (conductor) | |
 | 5 | ui + audio | |
 | 6 | integration: resolve the systems' contract requests and integration notes, full bot campaign without god mode, first playable single-file build | |
@@ -76,7 +76,8 @@ one push. The weekend slot keeps it clear of other weekday work that shares the 
 early-morning hour (moved from Saturday 9:36 PM on Nov 29) is meant to start on a fresh five-hour window.
 Measured cost of a push of two systems: roughly 40 % of one five-hour session and about 6 % of the weekly
 allowance. That only holds when the five-hour window is fresh: on Nov 21 the window had been open for about
-two and a half hours when the push began, and both builds were cut off 75 minutes in.
+two and a half hours when the push began, and both builds were cut off 75 minutes in. The Dec 6 push, the
+first in the Sunday 3:36 AM slot, ran start to finish in about two hours without touching the limit.
 
 ### Notes for the later pushes
 

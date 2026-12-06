@@ -66,18 +66,19 @@ export function createSpatialHash(): SpatialHash {
    */
   const items: SpatialBody[] = [];
   let used = 0;
-  let maxRadius = 0;
+  /** In an object, not a captured `let`: writing a fraction to a closure variable allocates. */
+  const stats = { maxRadius: 0 };
 
   const hash: SpatialHash = {
     get maxRadius(): number {
-      return maxRadius;
+      return stats.maxRadius;
     },
 
     rebuild(bodies: readonly SpatialBody[], count: number): void {
       heads.fill(-1);
       for (let i = 0; i < used; i++) (items[i] as SpatialBody).hashed = false;
       used = 0;
-      maxRadius = 0;
+      stats.maxRadius = 0;
       const n = Math.min(count, bodies.length, MAX_ENEMIES);
       for (let i = 0; i < n; i++) {
         const body = bodies[i] as SpatialBody;
@@ -95,7 +96,7 @@ export function createSpatialHash(): SpatialHash {
         body.hashNext = heads[b] as number;
         body.hashed = true;
         heads[b] = index;
-        if (body.radius > maxRadius) maxRadius = body.radius;
+        if (body.radius > stats.maxRadius) stats.maxRadius = body.radius;
       }
     },
 
@@ -113,7 +114,7 @@ export function createSpatialHash(): SpatialHash {
       const sz = self.position.z;
       if (!(sx === sx && sz === sz)) return out;
       const sy = self.aimPoint.y;
-      const reachMax = hulls * (self.radius + maxRadius) + gap + STALE_MARGIN;
+      const reachMax = hulls * (self.radius + stats.maxRadius) + gap + STALE_MARGIN;
       const x0 = Math.floor((sx - reachMax) / CELL_SIZE);
       const x1 = Math.floor((sx + reachMax) / CELL_SIZE);
       const z0 = Math.floor((sz - reachMax) / CELL_SIZE);

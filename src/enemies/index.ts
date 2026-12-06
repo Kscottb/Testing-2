@@ -140,18 +140,26 @@ export function createEnemySystem(ctx: GameContext): EnemySystem {
 
   let initialised = false;
   let bossActor: ManagedActor | null = null;
-  /** The manager's own world clock (sum of dt since the last reset): tokens and line of sight. */
-  let clock = 0;
   /** Bumped by reset(): a loop that is still running knows its actors are gone. */
   let epoch = 0;
   /** update() was being called for the actors when canAttack was last looked at. */
   let attacking = false;
   let spatialDirty = true;
-  let lastFlashAt = -Infinity;
   let spawnReports = 0;
+  /**
+   * The manager's fractional numbers, as fields of one object: a captured `let` that holds a fraction
+   * costs a heap allocation on every write.
+   */
+  const timers = {
+    /** The manager's own world clock (sum of dt since the last reset): tokens and line of sight. */
+    clock: 0,
+    /** ctx.time.elapsed of the last arrival flash of the sky. */
+    lastFlashAt: -Infinity,
+    /** Seconds of ctx.time.playerDt left of the clean-up after a boss died (0 = none running). */
+    cleanupLeft: 0,
+  };
 
   // Boss-death cleanup: how many of the `cleanupTotal` enemies that stood when the boss fell are gone.
-  let cleanupLeft = 0;
   let cleanupTotal = 0;
   let cleanupDone = 0;
 
@@ -337,7 +345,7 @@ export function createEnemySystem(ctx: GameContext): EnemySystem {
         defeatedPosition.copy(payload.position);
         ctx.events.emit('boss:defeated', { boss: actor as BossHandle, position: defeatedPosition, sequenceSeconds: corpse });
         if (epoch === startedIn) {
-          cleanupLeft = BOSS_CLEANUP_SECONDS;
+          timers.cleanupLeft = BOSS_CLEANUP_SECONDS;
           cleanupDone = 0;
           cleanupTotal = 0;
           for (let i = 0; i < live.length; i++) if ((live[i] as ManagedActor).alive) cleanupTotal++;
@@ -536,8 +544,8 @@ export function createEnemySystem(ctx: GameContext): EnemySystem {
     ctx.audio.playAt('spawnStrike', strikeAt, soundOpts);
     // A pack arriving together lights the sky once, not once per machine.
     const now = ctx.time.elapsed;
-    if (now - lastFlashAt >= ARRIVAL_FLASH_INTERVAL) {
-      lastFlashAt = now;
+    if (now - timers.lastFlashAt >= ARRIVAL_FLASH_INTERVAL) {
+      timers.lastFlashAt = now;
       const eye = ctx.camera.position;
       flashDir.set(sky.x - eye.x, sky.y - eye.y, sky.z - eye.z);
       const eyeX = strikeAt.x - eye.x;
@@ -581,9 +589,9 @@ export function createEnemySystem(ctx: GameContext): EnemySystem {
 
   /** Take down the machines that outlived the boss, spread over BOSS_CLEANUP_SECONDS. */
   const runCleanup = (playerDt: number): void => {
-    cleanupLeft -= playerDt;
-    const elapsed = BOSS_CLEANUP_SECONDS - cleanupLeft;
-    const due = cleanupLeft <= 0 ? Infinity : Math.ceil((cleanupTotal * elapsed) / BOSS_CLEANUP_SECONDS);
+    timers.cleanupLeft -= playerDt;
+    const elapsed = BOSS_CLEANUP_SECONDS - timers.cleanupLeft;
+    const due = timers.cleanupLeft <= 0 ? Infinity : Math.ceil((cleanupTotal * elapsed) / BOSS_CLEANUP_SECONDS);
     for (let i = 0; i < live.length && cleanupDone < due; ) {
       const actor = live[i] as ManagedActor;
       if (actor.alive && !actor.isBoss) {
@@ -595,7 +603,7 @@ export function createEnemySystem(ctx: GameContext): EnemySystem {
       }
       i++;
     }
-    if (cleanupLeft <= 0) cleanupLeft = 0;
+    if (timers.cleanupLeft <= 0) timers.cleanupLeft = 0;
   };
 
   // -------------------------------------------------------------------------------------------------
@@ -779,7 +787,7 @@ export function createEnemySystem(ctx: GameContext): EnemySystem {
           const actor = live[i] as ManagedActor | undefined;
           if (actor && !actor.alive) despawn(actor);
         }
-        if (live.length === 0) cleanupLeft = 0;
+        if (live.length === 0) timers.cleanupLeft = 0;
       }
       sweepCount = 0;
       return count;
@@ -806,9 +814,9 @@ export function createEnemySystem(ctx: GameContext): EnemySystem {
     hasLineOfSight(enemyId: number): boolean {
       const actor = byId.get(enemyId);
       if (!actor || !actor.alive || actor.spawning) return false;
-      if (!actor.losValid || clock >= actor.losNext) {
+      if (!actor.losValid || timers.clock >= actor.losNext) {
         // The first answer is immediate; refreshes of enemies that arrived together drift apart.
-        actor.losNext = clock + LOS_INTERVAL_SECONDS * (actor.losValid ? 1 : 1 + ((actor.id * 7) % 10) / 10);
+        actor.losNext = timers.clock + LOS_INTERVAL_SECONDS * (actor.losValid ? 1 : 1 + ((actor.id * 7) % 10) / 10);
         actor.losValid = true;
         actor.los = ctx.collision.lineOfSight(actor.aimPoint, ctx.player.center, COL.SIGHT);
       }
@@ -823,7 +831,7 @@ export function createEnemySystem(ctx: GameContext): EnemySystem {
       if (!(cost > 0)) return true;
       if (actor.stun > 0 || !canAttackNow()) return false;
       const budget = ctx.mods.attackTokens;
-      return tokens.tryAcquire(enemyId, cost, budget >= 1 ? budget : 1, clock);
+      return tokens.tryAcquire(enemyId, cost, budget >= 1 ? budget : 1, timers.clock);
     },
 
     releaseAttackToken(enemyId: number): void {
@@ -904,11 +912,11 @@ export function createEnemySystem(ctx: GameContext): EnemySystem {
       aliveTotal = 0;
       aliveWave = 0;
       for (const type of ENEMY_TYPES) aliveByType[type] = 0;
-      clock = 0;
+      timers.clock = 0;
       attacking = false;
       spatialDirty = true;
-      lastFlashAt = -Infinity;
-      cleanupLeft = 0;
+      timers.lastFlashAt = -Infinity;
+      timers.cleanupLeft = 0;
       cleanupTotal = 0;
       cleanupDone = 0;
     },
@@ -917,7 +925,7 @@ export function createEnemySystem(ctx: GameContext): EnemySystem {
       const startedIn = epoch;
       const step = dt > 0 && Number.isFinite(dt) ? dt : 0;
       const playerDt = ctx.time.playerDt > 0 ? ctx.time.playerDt : 0;
-      clock += step;
+      timers.clock += step;
 
       // The shared flow field follows the player (the grid only recomputes when his cell changed).
       if (ctx.game.mode === 'playing' && ctx.player.alive) ctx.nav.updateFlowField(ctx.player.position);
@@ -989,8 +997,8 @@ export function createEnemySystem(ctx: GameContext): EnemySystem {
       }
       orderCount = 0;
 
-      if (cleanupLeft > 0) runCleanup(playerDt);
-      tokens.expire(clock, TOKEN_TIMEOUT_SECONDS);
+      if (timers.cleanupLeft > 0) runCleanup(playerDt);
+      tokens.expire(timers.clock, TOKEN_TIMEOUT_SECONDS);
     },
 
     dispose(): void {

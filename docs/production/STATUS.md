@@ -117,7 +117,7 @@ two and a half hours when the push began, and both builds were cut off 75 minute
 | --- | --- |
 | world | built (72 unit tests; smoke passes; the bot reaches victory in the three-zone level) |
 | render | built (97 unit tests; smoke passes; verified in software GL only, not yet on a real GPU) |
-| player | stub |
+| player | built (92 unit tests; smoke passes; aim assist covered by unit tests only) |
 | weapons | stub |
 | combat | built (141 unit tests; smoke and god-mode campaign pass) |
 | director | stub |

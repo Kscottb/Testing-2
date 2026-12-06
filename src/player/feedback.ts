@@ -106,6 +106,7 @@ export function createFeedback(
   let concussion = 0;
   let dead = false;
 
+  const loopRetryAt: Record<PlayerLoopId, number> = { slideLoop: 0, heartbeatLoop: 0, overclockLoop: 0 };
   let lastHurt = -1;
   let lastShieldHurt = -1;
   let lastDenied = -1;
@@ -135,12 +136,27 @@ export function createFeedback(
   const ahead = (distance: number, drop = 0): THREE.Vector3 =>
     point.copy(rig.forward).multiplyScalar(distance).add(rig.eye).setY(rig.eye.y + rig.forward.y * distance - drop);
 
+  /** The ground just ahead of the feet, led by the current travel: where dust is still in view a moment later. */
+  const feet = (): THREE.Vector3 => {
+    const p = motor.position;
+    const v = motor.velocity;
+    const yaw = rig.moveYaw;
+    return point.set(
+      p.x - Math.sin(yaw) * PLACE.FEET_AHEAD + v.x * PLACE.FEET_LEAD,
+      p.y,
+      p.z - Math.cos(yaw) * PLACE.FEET_AHEAD + v.z * PLACE.FEET_LEAD,
+    );
+  };
+
   const spawn = (id: PlayerFxId, at: Vec3Like, scale = 1): void => {
     ctx.fx.spawn(id, at, options(scale));
   };
 
   const startLoop = (id: PlayerLoopId, volume: number, pitch: number, fadeIn: number): LoopHandle => {
-    if (!ctx.audio.unlocked) return DEAD_LOOP;
+    // Lazy acquisition (audio may still be locked); a refused loop is retried a few times a second, not every frame.
+    const now = ctx.time.elapsed;
+    if (!ctx.audio.unlocked || now < loopRetryAt[id]) return DEAD_LOOP;
+    loopRetryAt[id] = now + FEEDBACK.LOOP_RETRY;
     loopOptions.volume = volume;
     loopOptions.pitch = pitch;
     loopOptions.fadeIn = fadeIn;
@@ -183,10 +199,10 @@ export function createFeedback(
     jumped(double: boolean): void {
       if (double) {
         play('doubleJump', 0.9);
-        spawn('doubleJump', motor.position);
+        spawn('doubleJump', feet());
       } else {
         play('jump', 0.8);
-        spawn('jumpDust', motor.position);
+        spawn('jumpDust', feet());
       }
     },
 
@@ -198,7 +214,7 @@ export function createFeedback(
       } else {
         play('land', lerp(0.35, 1, weight), lerp(1.08, 0.94, weight));
       }
-      spawn('landDust', motor.position, lerp(0.55, 1.5, weight));
+      spawn('landDust', feet(), lerp(0.55, 1.5, weight));
     },
 
     dashed(): void {
@@ -270,13 +286,13 @@ export function createFeedback(
 
       if (outcome.lastStand) {
         play('lastStand', 1, 1, 3);
-        spawn('lastStand', ahead(PLACE.BURST_AHEAD));
+        spawn('lastStand', ahead(PLACE.BURST_AHEAD, PLACE.BURST_DROP));
         post.shieldFlash = Math.max(post.shieldFlash, 1);
         post.chromaticBoost = Math.max(post.chromaticBoost, 0.8);
         ctx.input.rumble(0.9, 0.3);
       } else if (outcome.shieldBroken) {
         play('shieldBreak', 1, 1, 3);
-        spawn('shieldBreak', ahead(PLACE.SHIELD_AHEAD));
+        spawn('shieldBreak', ahead(PLACE.SHIELD_AHEAD, PLACE.SHIELD_DROP), PLACE.SHIELD_SCALE);
         post.shieldFlash = Math.max(post.shieldFlash, 0.9);
       }
     },
@@ -293,16 +309,16 @@ export function createFeedback(
 
     shieldRecharged(): void {
       play('shieldRechargeFull', 0.8);
-      spawn('shieldRecharge', ahead(PLACE.SHIELD_AHEAD));
+      spawn('shieldRecharge', ahead(PLACE.SHIELD_AHEAD, PLACE.SHIELD_DROP), PLACE.SHIELD_SCALE);
       ctx.render.post.shieldFlash = Math.max(ctx.render.post.shieldFlash, 0.3);
     },
 
     healed(): void {
-      spawn('healPulse', ahead(PLACE.PULSE_AHEAD, PLACE.PULSE_DROP));
+      spawn('healPulse', ahead(PLACE.PULSE_AHEAD, PLACE.PULSE_DROP), PLACE.PULSE_SCALE);
     },
 
     lifeStolen(): void {
-      spawn('lifeSteal', ahead(PLACE.PULSE_AHEAD, PLACE.PULSE_DROP));
+      spawn('lifeSteal', ahead(PLACE.PULSE_AHEAD, PLACE.PULSE_DROP), PLACE.PULSE_SCALE);
       const now = ctx.time.elapsed;
       if (now - lastLifeSteal < FEEDBACK.LIFESTEAL_INTERVAL) return;
       lastLifeSteal = now;
@@ -319,13 +335,13 @@ export function createFeedback(
 
     overclockStarted(): void {
       play('overclockStart', 1, 1, 3);
-      spawn('overclockStart', ahead(PLACE.BURST_AHEAD));
+      spawn('overclockStart', ahead(PLACE.BURST_AHEAD, PLACE.BURST_DROP));
       ctx.render.post.chromaticBoost = Math.max(ctx.render.post.chromaticBoost, 0.6);
     },
 
     overclockEnded(): void {
       play('overclockEnd', 1, 1, 3);
-      spawn('overclockEnd', ahead(PLACE.BURST_AHEAD));
+      spawn('overclockEnd', ahead(PLACE.BURST_AHEAD, PLACE.BURST_DROP));
     },
 
     overclockDenied(): void {
@@ -432,6 +448,7 @@ export function createFeedback(
       concussion = 0;
       dead = false;
       lastHurt = lastShieldHurt = lastDenied = lastLifeSteal = -1;
+      loopRetryAt.slideLoop = loopRetryAt.heartbeatLoop = loopRetryAt.overclockLoop = 0;
       lowHealth.value = lowHealth.written = 0;
       overclockPost.value = overclockPost.written = 0;
       dashBlur.value = dashBlur.written = 0;

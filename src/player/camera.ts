@@ -44,6 +44,8 @@ export interface CameraRig {
   punch(angle: number, damage: number, known: boolean): void;
   /** Landing dip for a touchdown at `impactSpeed` m/s. */
   land(impactSpeed: number): void;
+  /** The small push-off dip of a jump (stronger for a mid-air jump). */
+  jump(double: boolean): void;
   /** FOV punch and roll kick of a dash; `side` is the dash direction along the view's right axis (-1..1). */
   dashKick(side: number): void;
   setAds(amount: number, zoom: number): void;
@@ -60,6 +62,11 @@ export interface CameraRig {
 interface Spring {
   x: number;
   v: number;
+}
+
+/** One axis of recoil: the offset applied to the view plus the part of the kick that is still on its way. */
+interface Kick extends Spring {
+  pending: number;
 }
 
 /** Exact step of a damped spring pulling toward 0 (frame-rate independent). `zeta` >= 1 is treated as critical. */
@@ -108,16 +115,15 @@ export function createCameraRig(ctx: GameContext, motor: Motor): CameraRig {
   let viewYaw = 0;
   let viewPitch = 0;
 
-  const recoilPitch: Spring = { x: 0, v: 0 };
-  const recoilYaw: Spring = { x: 0, v: 0 };
-  let pendingPitch = 0;
-  let pendingYaw = 0;
+  const recoilPitch: Kick = { x: 0, v: 0, pending: 0 };
+  const recoilYaw: Kick = { x: 0, v: 0, pending: 0 };
   let recoilHold = 0;
 
   let eyeHeight: number = PLAYER.EYE;
   /** Highest eye offset the ceiling above a crouched player allows. */
   let eyeCeiling = Infinity;
-  let stepOffset = 0;
+  /** Offset that hides the pop of a step-up / snap-down; a spring, so the eye's speed stays continuous on stairs. */
+  const step: Spring = { x: 0, v: 0 };
   const dip: Spring = { x: 0, v: 0 };
 
   let stride = CAMERA.STRIDE_REST_PHASE;
@@ -151,7 +157,7 @@ export function createCameraRig(ctx: GameContext, motor: Motor): CameraRig {
     eyeCeiling = Infinity;
     if (motor.height >= PLAYER.HEIGHT - 0.01) return;
     const from = motor.height - 0.05;
-    if (eyeHeight + stepOffset <= from - CAMERA.HEADROOM) return;
+    if (eyeHeight + step.x <= from - CAMERA.HEADROOM) return;
     rayOrigin.set(motor.position.x, motor.position.y + from, motor.position.z);
     if (ctx.collision.raycast(rayOrigin, UP, PLAYER.HEIGHT - from + 0.3, COL.PLAYER, rayHit)) {
       eyeCeiling = from + rayHit.distance - CAMERA.HEADROOM;
@@ -177,7 +183,7 @@ export function createCameraRig(ctx: GameContext, motor: Motor): CameraRig {
     // One dip per step, lowest at the footfall.
     const bobY = -CAMERA.BOB_Y * bobAmount * Math.cos(TAU * stride);
     const feet = motor.position;
-    const offset = clamp(eyeHeight + stepOffset + dip.x + bobY, 0.2, Math.max(0.2, eyeCeiling));
+    const offset = clamp(eyeHeight + step.x + dip.x + bobY, 0.2, Math.max(0.2, eyeCeiling));
     eye.set(feet.x + rx * bobX, feet.y + offset, feet.z + rz * bobX);
 
     const shake = trauma * trauma;
@@ -215,16 +221,21 @@ export function createCameraRig(ctx: GameContext, motor: Motor): CameraRig {
   };
 
   /** Take as much of a look delta as opposes the recoil out of the recoil; returns what is left for the aim. */
-  const absorb = (spring: Spring, delta: number): number => {
-    if (delta === 0 || spring.x === 0 || delta > 0 === spring.x > 0) return delta;
-    const take = Math.min(Math.abs(delta), Math.abs(spring.x));
+  const absorb = (kick: Kick, delta: number): number => {
+    const total = kick.x + kick.pending;
+    if (delta === 0 || total === 0 || delta > 0 === total > 0) return delta;
     const sign = delta > 0 ? 1 : -1;
-    spring.x += sign * take;
+    const take = Math.min(Math.abs(delta), Math.abs(total));
+    // First out of the offset already applied (the view follows the hand), then out of what is still on its way.
+    const applied = Math.min(take, Math.max(0, -sign * kick.x));
+    kick.x += sign * applied;
+    kick.pending += sign * (take - applied);
     return delta - sign * take;
   };
 
   const snap = (): void => {
-    stepOffset = 0;
+    step.x = 0;
+    step.v = 0;
     dip.x = 0;
     dip.v = 0;
     eyeHeight = eyeTarget(true);
@@ -270,10 +281,8 @@ export function createCameraRig(ctx: GameContext, motor: Motor): CameraRig {
     setLook(yaw: number, pitch: number): void {
       if (Number.isFinite(yaw)) baseYaw = yaw;
       if (Number.isFinite(pitch)) basePitch = clamp(pitch, -CAMERA.PITCH_LIMIT, CAMERA.PITCH_LIMIT);
-      recoilPitch.x = recoilPitch.v = 0;
-      recoilYaw.x = recoilYaw.v = 0;
-      pendingPitch = 0;
-      pendingYaw = 0;
+      recoilPitch.x = recoilPitch.v = recoilPitch.pending = 0;
+      recoilYaw.x = recoilYaw.v = recoilYaw.pending = 0;
       recoilHold = 0;
       compose();
     },
@@ -283,12 +292,14 @@ export function createCameraRig(ctx: GameContext, motor: Motor): CameraRig {
       // Part of the kick lands in the frame of the shot, the rest follows within a few frames.
       recoilPitch.x += pitch * CAMERA.RECOIL_INSTANT;
       recoilYaw.x += yaw * CAMERA.RECOIL_INSTANT;
-      pendingPitch += pitch * (1 - CAMERA.RECOIL_INSTANT);
-      pendingYaw += yaw * (1 - CAMERA.RECOIL_INSTANT);
-      recoilPitch.x = clamp(recoilPitch.x, -CAMERA.RECOIL_MAX_PITCH, CAMERA.RECOIL_MAX_PITCH);
-      recoilYaw.x = clamp(recoilYaw.x, -CAMERA.RECOIL_MAX_YAW, CAMERA.RECOIL_MAX_YAW);
-      pendingPitch = clamp(pendingPitch, -CAMERA.RECOIL_MAX_PITCH - recoilPitch.x, CAMERA.RECOIL_MAX_PITCH - recoilPitch.x);
-      pendingYaw = clamp(pendingYaw, -CAMERA.RECOIL_MAX_YAW - recoilYaw.x, CAMERA.RECOIL_MAX_YAW - recoilYaw.x);
+      recoilPitch.pending += pitch * (1 - CAMERA.RECOIL_INSTANT);
+      recoilYaw.pending += yaw * (1 - CAMERA.RECOIL_INSTANT);
+      const maxPitch = CAMERA.RECOIL_MAX_PITCH;
+      const maxYaw = CAMERA.RECOIL_MAX_YAW;
+      recoilPitch.x = clamp(recoilPitch.x, -maxPitch, maxPitch);
+      recoilYaw.x = clamp(recoilYaw.x, -maxYaw, maxYaw);
+      recoilPitch.pending = clamp(recoilPitch.pending, -maxPitch - recoilPitch.x, maxPitch - recoilPitch.x);
+      recoilYaw.pending = clamp(recoilYaw.pending, -maxYaw - recoilYaw.x, maxYaw - recoilYaw.x);
       recoilPitch.v = 0;
       recoilYaw.v = 0;
       recoilHold = CAMERA.RECOIL_HOLD;
@@ -320,6 +331,10 @@ export function createCameraRig(ctx: GameContext, motor: Motor): CameraRig {
       dip.v -= Math.min(impactSpeed * CAMERA.DIP_PER_SPEED, CAMERA.DIP_MAX_VELOCITY);
     },
 
+    jump(double: boolean): void {
+      dip.v -= double ? CAMERA.DOUBLE_JUMP_KICK : CAMERA.JUMP_KICK;
+    },
+
     dashKick(side: number): void {
       dashFov = CAMERA.FOV_DASH;
       if (Number.isFinite(side)) punchRoll.v -= clamp(side, -1, 1) * CAMERA.DASH_ROLL * CAMERA.PUNCH_FREQ;
@@ -338,10 +353,10 @@ export function createCameraRig(ctx: GameContext, motor: Motor): CameraRig {
 
         // --- recoil: deliver the rest of the kick, hold, then spring back ---
         const deliver = 1 - Math.exp(-CAMERA.RECOIL_DELIVERY * dt);
-        recoilPitch.x += pendingPitch * deliver;
-        recoilYaw.x += pendingYaw * deliver;
-        pendingPitch -= pendingPitch * deliver;
-        pendingYaw -= pendingYaw * deliver;
+        recoilPitch.x += recoilPitch.pending * deliver;
+        recoilYaw.x += recoilYaw.pending * deliver;
+        recoilPitch.pending -= recoilPitch.pending * deliver;
+        recoilYaw.pending -= recoilYaw.pending * deliver;
         if (recoilHold > 0) recoilHold -= dt;
         else {
           stepSpring(recoilPitch, RECOIL_OMEGA, 1, dt);
@@ -359,9 +374,9 @@ export function createCameraRig(ctx: GameContext, motor: Motor): CameraRig {
 
         // --- eye height: crouch / slide easing, hidden steps, landing dip ---
         const events = motor.events;
-        stepOffset = clamp(stepOffset - events.stepped + events.snapped, -CAMERA.STEP_MAX, CAMERA.STEP_MAX);
-        stepOffset = damp(stepOffset, 0, CAMERA.STEP_RATE, dt);
-        if (Math.abs(stepOffset) < 1e-4) stepOffset = 0;
+        step.x = clamp(step.x - events.stepped + events.snapped, -CAMERA.STEP_MAX, CAMERA.STEP_MAX);
+        stepSpring(step, CAMERA.STEP_FREQ, 1, dt);
+        if (Math.abs(step.x) < 1e-4 && Math.abs(step.v) < 1e-3) step.x = step.v = 0;
         eyeHeight = damp(eyeHeight, eyeTarget(alive), alive ? CAMERA.CROUCH_RATE : CAMERA.DEATH_RATE, dt);
         stepSpring(dip, CAMERA.DIP_FREQ, CAMERA.DIP_DAMPING, dt);
         death = alive ? 0 : damp(death, 1, CAMERA.DEATH_RATE, dt);
@@ -414,10 +429,8 @@ export function createCameraRig(ctx: GameContext, motor: Motor): CameraRig {
     reset(yaw: number): void {
       baseYaw = Number.isFinite(yaw) ? yaw : 0;
       basePitch = 0;
-      recoilPitch.x = recoilPitch.v = 0;
-      recoilYaw.x = recoilYaw.v = 0;
-      pendingPitch = 0;
-      pendingYaw = 0;
+      recoilPitch.x = recoilPitch.v = recoilPitch.pending = 0;
+      recoilYaw.x = recoilYaw.v = recoilYaw.pending = 0;
       recoilHold = 0;
       punchRoll.x = punchRoll.v = 0;
       punchPitch.x = punchPitch.v = 0;

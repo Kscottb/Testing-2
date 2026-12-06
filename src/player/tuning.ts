@@ -107,14 +107,17 @@ export const CAMERA = {
   CROUCH_RATE: 13,
   /** How far below the crouched eye the camera sits while sliding. */
   SLIDE_EYE_DROP: 0.14,
-  /** Decay of the offset that hides step-ups and snap-downs (1/s) and its limit. */
-  STEP_RATE: 15,
-  STEP_MAX: 0.7,
+  /** Spring (critically damped, angular frequency 1/s) of the offset that hides step-ups and snap-downs, and its limit. */
+  STEP_FREQ: 18,
+  STEP_MAX: 0.75,
   /** Landing dip spring (angular frequency 1/s, damping ratio), dip velocity per m/s of impact and its limit. */
   DIP_FREQ: 15,
   DIP_DAMPING: 0.6,
-  DIP_PER_SPEED: 0.16,
-  DIP_MAX_VELOCITY: 2.6,
+  DIP_PER_SPEED: 0.26,
+  DIP_MAX_VELOCITY: 4,
+  /** Push-off kicks of the same spring, m/s: a ground jump and the harder mid-air one. */
+  JUMP_KICK: 0.45,
+  DOUBLE_JUMP_KICK: 1.1,
   /** Head bob: stride length (m) at crouch / walk / sprint speed. */
   STRIDE_CROUCH: 1.25,
   STRIDE_WALK: 2.1,
@@ -185,19 +188,26 @@ export const ASSIST = {
 
 /** Where body-centred effects are spawned so they read in first person (metres from the eye along the view). */
 export const PLACE = {
-  /** Overclock start / end, last stand: a shock wave seen from inside. */
+  /** Overclock start / end, last stand: a shock wave seen from inside, its core just under the crosshair. */
   BURST_AHEAD: 1.8,
-  /** Shield break / recharge. */
-  SHIELD_AHEAD: 1.2,
-  /** Heal and life-steal pulses, a little below the crosshair. */
-  PULSE_AHEAD: 1.1,
-  PULSE_DROP: 0.4,
+  BURST_DROP: 0.5,
+  /** Shield break / recharge: at chest height, below the crosshair, and smaller than authored. */
+  SHIELD_AHEAD: 1.5,
+  SHIELD_DROP: 0.45,
+  SHIELD_SCALE: 0.7,
+  /** Heal and life-steal pulses rise from the body into the lower third of the view. */
+  PULSE_AHEAD: 1.2,
+  PULSE_DROP: 0.6,
+  PULSE_SCALE: 0.6,
   /** Dash burst: ahead of the body along the dash. */
   DASH_AHEAD: 1.5,
   DASH_DROP: 0.35,
   /** Slide sparks: ahead of the feet along the slide. */
   SLIDE_AHEAD: 1.3,
   SLIDE_SIDE: 0.22,
+  /** Jump and landing dust: on the ground ahead of the feet (metres, plus seconds of travel) so it enters the view. */
+  FEET_AHEAD: 1.1,
+  FEET_LEAD: 0.1,
 } as const;
 
 export const FEEDBACK = {
@@ -218,4 +228,6 @@ export const FEEDBACK = {
   MUFFLE_RATE: 8,
   /** Minimum real seconds between two life-steal sounds (multi-kills). */
   LIFESTEAL_INTERVAL: 0.12,
+  /** Real seconds before a loop that audio refused is asked for again. */
+  LOOP_RETRY: 0.25,
 } as const;

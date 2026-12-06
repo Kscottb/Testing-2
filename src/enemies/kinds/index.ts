@@ -1,13 +1,10 @@
-// STUB: replaced by the enemies team
 /**
- * THE registration point for enemy kinds: one import line + one array entry per kind, e.g.
- *
- *   import { skitterKind } from './skitter';
- *   export const ENEMY_KINDS: readonly EnemyKind[] = [skitterKind, tickKind, riveterKind];
- *
- * Each kind lives in `./<type>.ts` and exports `<type>Kind`. The manager registers every entry and
- * falls back to `placeholderKind(type)` (./placeholder.ts) for each EnemyType that is missing here.
+ * The registration list of enemy kinds: the ONLY place a kind is registered. One import line and one
+ * array entry per kind; the manager registers the gray-box placeholder for every type missing here.
  */
 import type { EnemyKind } from '../../core/types';
+import { riveterKind } from './riveter';
+import { skitterKind } from './skitter';
+import { tickKind } from './tick';
 
-export const ENEMY_KINDS: readonly EnemyKind[] = [];
+export const ENEMY_KINDS: readonly EnemyKind[] = [skitterKind, tickKind, riveterKind];

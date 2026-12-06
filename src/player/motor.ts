@@ -268,9 +268,8 @@ export function createMotor(ctx: GameContext): Motor {
         approachControl(wishX * groundTarget, wishZ * groundTarget, MOVE.GROUND_ACCEL * dt);
       }
     } else if (speed > 0) {
-      const walk = PLAYER.WALK * Math.max(0, ctx.mods.moveSpeedMul);
-      const rate = speed > walk + 0.5 ? MOVE.OVERSPEED_DECEL : MOVE.GROUND_DECEL;
-      const next = Math.max(0, speed - rate * dt);
+      // Hands off the stick always brakes hard, whatever the speed (a pad landing must not skid off its platform).
+      const next = Math.max(0, speed - MOVE.GROUND_DECEL * dt);
       const k = next / speed;
       cx *= k;
       cz *= k;
@@ -432,6 +431,16 @@ export function createMotor(ctx: GameContext): Motor {
           if (impact >= MOVE.HARD_LANDING_SPEED && !launched) {
             events.landHard = true;
             landStagger = MOVE.HARD_LANDING_SECONDS;
+          }
+        }
+        if (launched) {
+          // A pad throws faster than legs can run: the touchdown keeps a sprint's worth, so the landing
+          // zone the world aimed at is also where the player ends up.
+          const keep = PLAYER.SPRINT * Math.max(1, ctx.mods.moveSpeedMul);
+          const speed = Math.sqrt(cx * cx + cz * cz);
+          if (speed > keep) {
+            cx *= keep / speed;
+            cz *= keep / speed;
           }
         }
         leaveLaunch();

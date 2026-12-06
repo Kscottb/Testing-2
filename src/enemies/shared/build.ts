@@ -173,10 +173,14 @@ export class MeshBuilder {
 
 let mask: THREE.DataTexture | null = null;
 
-/** The shared 2x1 emissive mask: black texel for lit metal, white texel for the lights. */
+/**
+ * The shared 2x1 emissive mask: a nearly black texel for lit metal, a white one for the lights. The
+ * metal texel is not quite black on purpose: the chassis keeps a trace of its accent in deep shadow, and
+ * a hit flash (emissive intensity up) lights the whole machine, not only its lamps.
+ */
 export function glowMask(): THREE.DataTexture {
   if (!mask) {
-    mask = new THREE.DataTexture(new Uint8Array([0, 0, 0, 255, 255, 255, 255, 255]), 2, 1, THREE.RGBAFormat);
+    mask = new THREE.DataTexture(new Uint8Array([30, 30, 30, 255, 255, 255, 255, 255]), 2, 1, THREE.RGBAFormat);
     mask.name = 'enemies:glowMask';
     mask.colorSpace = THREE.SRGBColorSpace;
     mask.magFilter = THREE.NearestFilter;
@@ -196,8 +200,8 @@ export function makeChassisMaterial(accent: number, glow: number): THREE.MeshSta
   const material = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     vertexColors: true,
-    metalness: 0.62,
-    roughness: 0.46,
+    metalness: 0.5,
+    roughness: 0.5,
     emissive: accent,
     emissiveIntensity: glow,
     emissiveMap: glowMask(),
@@ -208,13 +212,29 @@ export function makeChassisMaterial(accent: number, glow: number): THREE.MeshSta
 
 /**
  * An unlit, self-luminous surface (eyes, reactor cores, thruster plumes). Its brightness is driven
- * through setGlow(), which scales the colour above 1 so that bloom picks it up.
+ * through setGlow(), which scales the colour above 1 so that bloom picks it up. With `shaded` the
+ * geometry's vertex colours (see shadeGlow) modulate it.
  */
-export function makeGlowMaterial(accent: number, intensity: number): THREE.MeshBasicMaterial {
-  const material = new THREE.MeshBasicMaterial({ color: accent });
-  material.name = 'enemies:glow';
+export function makeGlowMaterial(accent: number, intensity: number, shaded = false): THREE.MeshBasicMaterial {
+  const material = new THREE.MeshBasicMaterial({ color: accent, vertexColors: shaded });
+  material.name = shaded ? 'enemies:glowShaded' : 'enemies:glow';
   material.color.multiplyScalar(intensity);
   return material;
+}
+
+/**
+ * Give a glow geometry a brightness per vertex (a grey `color` attribute that a glow material made with
+ * `shaded` multiplies in): the hot centre of a lens, the fading tip of a flame. Returns the geometry.
+ */
+export function shadeGlow(geometry: THREE.BufferGeometry, brightness: (x: number, y: number, z: number) => number): THREE.BufferGeometry {
+  const pos = geometry.getAttribute('position');
+  const shades = new Float32Array(pos.count * 3);
+  for (let i = 0; i < pos.count; i++) {
+    const value = brightness(pos.getX(i), pos.getY(i), pos.getZ(i));
+    shades[i * 3] = shades[i * 3 + 1] = shades[i * 3 + 2] = value;
+  }
+  geometry.setAttribute('color', new THREE.BufferAttribute(shades, 3));
+  return geometry;
 }
 
 /** Set a glow material to `hex` at `intensity` (1 = the plain colour, 2..8 = blooming). */

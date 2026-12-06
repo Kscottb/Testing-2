@@ -1,235 +1,503 @@
-// STUB: replaced by the player team
+/**
+ * The player: first-person controller, camera feel, vitals, dash and Overclock.
+ *
+ * This file wires the parts together and is the only place that talks to the event bus:
+ *   motor.ts     movement on CollisionWorld.moveAndSlide
+ *   camera.ts    the camera rig (the one writer of ctx.camera while playing / paused)
+ *   vitals.ts    health, shield, last stand, invulnerability
+ *   overclock.ts charge meter, activation, countdown, the 'overclock' time-scale request
+ *   feedback.ts  every fx, sound, loop, post level, muffle and rumble the player owns
+ *   assist.ts    aim-assist look friction
+ * Everything runs on the player clock (unscaled dt), so nothing moves while paused or perk-frozen.
+ */
 import * as THREE from 'three';
-import { COL, PLAYER } from '../core/constants';
-import { clearDamageResult, makeDamageResult, makeHitSphere, makeLookDelta, makeMoveResult } from '../core/make';
-import { clamp, damp, dirToYaw, jumpSpeed, wrapAngle, yawPitchToDir } from '../core/math';
+import { PLAYER } from '../core/constants';
+import { makeDamageInfo, makeHitSphere, makeLookDelta } from '../core/make';
+import { clamp, clamp01, dirToYaw, lerp, wrapAngle } from '../core/math';
 import { ENEMIES } from '../data/enemies';
-import type { DamageInfo, DamageResult, GameContext, GameMode, HitTarget, PlayerSystem, Vec3Like } from '../core/types';
+import type {
+  DamageInfo,
+  DamageResult,
+  DashState,
+  EventMap,
+  GameContext,
+  GameMode,
+  HitTarget,
+  OverclockState,
+  PlayerSystem,
+  Unsubscribe,
+  Vec3Like,
+} from '../core/types';
+import { createAimAssist } from './assist';
+import { createCameraRig } from './camera';
+import { createFeedback } from './feedback';
+import { createMotor, makeMotorInput } from './motor';
+import { createOverclock } from './overclock';
+import { MOVE, VITALS } from './tuning';
+import { createVitals } from './vitals';
 
-/** Gray-box controller: walk / sprint / jump / dash, mouse look, shield + health, basic Overclock. */
+/** Radius of the three body hit spheres stacked from the feet to the head. */
+const BODY_RADIUS = 0.4;
+/** Share of the collision height at which the body centre sits (contract: position + height * 0.55). */
+const CENTER_SHARE = 0.55;
+/** Overclock points per point of damage dealt to the boss (it gives none on death). */
+const BOSS_CHARGE_PER_DAMAGE = 1 / 150;
+
 export function createPlayerSystem(ctx: GameContext): PlayerSystem {
-  const position = new THREE.Vector3();
-  const eye = new THREE.Vector3();
-  const velocity = new THREE.Vector3();
-  const forward = new THREE.Vector3(0, 0, -1);
-  const delta = new THREE.Vector3();
-  const look = makeLookDelta();
-  const move = makeMoveResult();
-  const result = makeDamageResult();
-  const body = makeHitSphere(0.55);
-  /** Body centre: the same vector as the HitTarget centre (enemies aim here). */
-  const center = body.center;
-  const speedMuls = new Map<string, number>();
-  const dash = { charges: 1, maxCharges: 1, cooldownLeft: 0, cooldown: PLAYER.DASH_COOLDOWN as number, active: false };
-  const overclock = { charge: 0, ready: false, active: false, timeLeft: 0, duration: PLAYER.OVERCLOCK_SECONDS as number };
-  let yaw = 0, pitch = 0, grounded = false, hp = 100, shield = 100, alive = true, lastHit = -99, dashLeft = 0, ads = 0, adsZoom = 1, adsMove = 1, lastStandUsed = 0, shake = 0, launched = false, bossDown = false;
-  const targetId = ctx.nextId();
-  const target: HitTarget = { id: targetId, faction: 'player', alive: true, center, boundRadius: 0.9, spheres: [body], takeDamage: (info) => player.takeDamage(info), enemy: null };
+  const motor = createMotor(ctx);
+  const rig = createCameraRig(ctx, motor);
+  const vitals = createVitals(ctx);
+  const overclock = createOverclock(ctx);
+  const feedback = createFeedback(ctx, motor, rig, vitals, overclock.state);
+  const assist = createAimAssist(ctx);
 
-  const syncCamera = (): void => {
-    eye.set(position.x, position.y + PLAYER.EYE, position.z);
-    center.set(position.x, position.y + PLAYER.HEIGHT * 0.55, position.z);
-    yawPitchToDir(yaw, pitch, forward);
-    const fov = ctx.settings.data.fov / (1 + (adsZoom - 1) * ads);
-    ctx.camera.position.copy(eye);
-    ctx.camera.rotation.set(pitch, yaw, 0);
-    if (ctx.camera.fov !== fov) {
-      ctx.camera.fov = fov;
-      ctx.camera.updateProjectionMatrix();
-    }
-    ctx.camera.updateMatrixWorld();
+  const look = makeLookDelta();
+  const motorInput = makeMotorInput();
+  const scratch = new THREE.Vector3();
+  const spheres = [makeHitSphere(BODY_RADIUS), makeHitSphere(BODY_RADIUS), makeHitSphere(BODY_RADIUS)];
+  const center = new THREE.Vector3();
+  const speedMuls = new Map<string, number>();
+  const subscriptions: Unsubscribe[] = [];
+  const targetId = ctx.nextId();
+
+  // Reused event payloads (listeners copy what they keep).
+  const NONE: Record<string, never> = {};
+  const damagedPayload: EventMap['player:damaged'] = {
+    amount: 0,
+    shieldDamage: 0,
+    healthDamage: 0,
+    info: makeDamageInfo(),
+    dirX: 0,
+    dirZ: 0,
+    angle: 0,
   };
-  const endOverclock = (): void => {
-    if (!overclock.active) return;
-    overclock.active = false; overclock.timeLeft = 0;
-    ctx.time.clearScale('overclock');
-    ctx.render.post.overclock = 0;
-    ctx.events.emit('overclock:end', {});
+  const healedPayload: EventMap['player:healed'] = { amount: 0, kind: 'health' };
+  const infoPayload: { info: Readonly<DamageInfo> } = { info: damagedPayload.info };
+  const lowPayload: EventMap['player:lowHealth'] = { active: false };
+  const jumpedPayload: EventMap['player:jumped'] = { double: false };
+  const landedPayload: EventMap['player:landed'] = { impactSpeed: 0 };
+  const dashedPayload: EventMap['player:dashed'] = { chargesLeft: 0 };
+  const startPayload: EventMap['overclock:start'] = { seconds: 0 };
+
+  /** Product of the named external multipliers and the ADS slow-down. */
+  let externalMul = 1;
+  let adsMoveMul = 1;
+
+  const target: HitTarget = {
+    id: targetId,
+    faction: 'player',
+    alive: true,
+    center,
+    boundRadius: PLAYER.HEIGHT * CENTER_SHARE,
+    spheres,
+    takeDamage: (info) => takeDamage(info),
+    enemy: null,
+  };
+
+  /** Body centre and hit spheres follow the feet and the current collision height. */
+  const syncBody = (): void => {
+    const p = motor.position;
+    const h = motor.height;
+    center.set(p.x, p.y + h * CENTER_SHARE, p.z);
+    const span = Math.max(0, h - BODY_RADIUS * 2);
+    for (let i = 0; i < spheres.length; i++) {
+      const sphere = spheres[i];
+      if (sphere) sphere.center.set(p.x, p.y + BODY_RADIUS + (span * i) / (spheres.length - 1), p.z);
+    }
+    target.boundRadius = Math.max(BODY_RADIUS, h * CENTER_SHARE);
+  };
+
+  const emitLowHealth = (change: number): void => {
+    if (change === 0) return;
+    lowPayload.active = change > 0;
+    if (lowPayload.active) feedback.lowHealthEntered();
+    ctx.events.emit('player:lowHealth', lowPayload);
+  };
+
+  const emitHealed = (amount: number, kind: 'health' | 'shield'): void => {
+    healedPayload.amount = amount;
+    healedPayload.kind = kind;
+    ctx.events.emit('player:healed', healedPayload);
+  };
+
+  const addOverclockCharge = (points: number): void => {
+    if (!vitals.alive) return;
+    if (!overclock.addCharge(points)) return;
+    feedback.overclockReady();
+    ctx.events.emit('overclock:ready', NONE);
+  };
+
+  const activateOverclock = (): boolean => {
+    if (!vitals.alive || ctx.game.mode !== 'playing') return false;
+    if (!overclock.activate()) return false;
+    feedback.overclockStarted();
+    startPayload.seconds = overclock.state.duration;
+    ctx.events.emit('overclock:start', startPayload);
+    return true;
+  };
+
+  const knockback = (info: Readonly<DamageInfo>): void => {
+    if (!(info.knockback !== 0) || !Number.isFinite(info.knockback)) return;
+    scratch.copy(info.dir).multiplyScalar(info.knockback / PLAYER.MASS);
+    motor.addImpulse(scratch);
+  };
+
+  const takeDamage = (info: DamageInfo): DamageResult => {
+    const result = vitals.resolve(info);
+    const outcome = vitals.outcome;
+    if (!outcome.applied) {
+      // A pure shove (no damage) still pushes, unless the hit was absorbed outright.
+      if (!result.absorbed) knockback(info);
+      return result;
+    }
+    // Everything below may run listeners that damage the player again: keep this hit's numbers.
+    const shieldDamage = outcome.shieldDamage;
+    const healthDamage = outcome.healthDamage;
+    const amount = shieldDamage + healthDamage;
+    const died = outcome.died;
+    const shieldBroken = outcome.shieldBroken;
+    const absorbed = result.absorbed;
+    const part = result.part;
+
+    knockback(info);
+
+    // Direction toward the source, flattened; relative to the view for the damage indicator.
+    const len = Math.sqrt(info.dir.x * info.dir.x + info.dir.z * info.dir.z);
+    const known = len > 1e-6 && Number.isFinite(len);
+    const dirX = known ? -info.dir.x / len : 0;
+    const dirZ = known ? -info.dir.z / len : 0;
+    const angle = known ? wrapAngle(dirToYaw(dirX, dirZ) - rig.yaw) : 0;
+
+    if (!info.silent) {
+      rig.punch(angle, amount, known);
+      const trauma = Math.min(VITALS.HIT_TRAUMA_MAX, VITALS.HIT_TRAUMA + amount * VITALS.HIT_TRAUMA_PER_DAMAGE);
+      rig.addShake(info.splash ? trauma * VITALS.SPLASH_TRAUMA_SHARE : trauma);
+    }
+    feedback.hit(info, outcome);
+    target.alive = !died;
+
+    damagedPayload.amount = amount;
+    damagedPayload.shieldDamage = shieldDamage;
+    damagedPayload.healthDamage = healthDamage;
+    damagedPayload.info = info;
+    damagedPayload.dirX = dirX;
+    damagedPayload.dirZ = dirZ;
+    damagedPayload.angle = angle;
+    ctx.events.emit('player:damaged', damagedPayload);
+    if (shieldBroken) {
+      infoPayload.info = info;
+      ctx.events.emit('player:shieldBroken', infoPayload);
+    }
+    emitLowHealth(vitals.checkLow());
+    if (died) {
+      if (overclock.end()) {
+        feedback.overclockEnded();
+        ctx.events.emit('overclock:end', NONE);
+      }
+      feedback.died();
+      infoPayload.info = info;
+      ctx.events.emit('player:died', infoPayload);
+    }
+
+    result.dealt = amount;
+    result.shieldDamage = shieldDamage;
+    result.healthDamage = healthDamage;
+    result.killed = died;
+    result.crit = false;
+    result.absorbed = absorbed;
+    result.part = part;
+    return result;
   };
 
   const player: PlayerSystem = {
-    position, eye, center, velocity, forward, dash, overclock, targetId,
-    get yaw() { return yaw; },
-    get pitch() { return pitch; },
-    get grounded() { return grounded; },
-    crouching: false, sliding: false,
-    get sprinting() { return ctx.input.isDown('sprint') && grounded; },
-    get speed() { return Math.hypot(velocity.x, velocity.z); },
-    height: PLAYER.HEIGHT, halfWidth: PLAYER.HALF_WIDTH,
-    get hp() { return hp; },
-    get maxHp() { return PLAYER.MAX_HP + ctx.mods.maxHealthBonus; },
-    get shield() { return shield; },
-    get maxShield() { return PLAYER.MAX_SHIELD + ctx.mods.maxShieldBonus; },
-    get alive() { return alive; },
-    get invulnerable() { return ctx.debug.god || dashLeft > 0 || bossDown; },
-    get fov() { return ctx.camera.fov; },
-    get lastStandCharges() { return Math.max(0, ctx.mods.lastStand - lastStandUsed); },
+    position: motor.position,
+    eye: rig.eye,
+    center,
+    velocity: motor.velocity,
+    forward: rig.forward,
+    halfWidth: PLAYER.HALF_WIDTH,
+    targetId,
+    get yaw(): number {
+      return rig.yaw;
+    },
+    get pitch(): number {
+      return rig.pitch;
+    },
+    get grounded(): boolean {
+      return motor.grounded;
+    },
+    get crouching(): boolean {
+      return motor.crouching;
+    },
+    get sliding(): boolean {
+      return motor.sliding;
+    },
+    get sprinting(): boolean {
+      return motor.sprinting;
+    },
+    get speed(): number {
+      return motor.speed;
+    },
+    get height(): number {
+      return motor.height;
+    },
+    get hp(): number {
+      return vitals.hp;
+    },
+    get maxHp(): number {
+      return vitals.maxHp;
+    },
+    get shield(): number {
+      return vitals.shield;
+    },
+    get maxShield(): number {
+      return vitals.maxShield;
+    },
+    get alive(): boolean {
+      return vitals.alive;
+    },
+    get invulnerable(): boolean {
+      return vitals.invulnerable;
+    },
+    get fov(): number {
+      return rig.fov;
+    },
+    get dash(): DashState {
+      return motor.dash;
+    },
+    get overclock(): OverclockState {
+      return overclock.state;
+    },
+    get lastStandCharges(): number {
+      return vitals.lastStandCharges;
+    },
 
-    takeDamage(info: DamageInfo): DamageResult {
-      clearDamageResult(result, info.part);
-      if (!alive) return result;
-      // No damage outside 'playing' (victory screen, game over) or while invulnerable.
-      if (ctx.game.mode !== 'playing' || player.invulnerable) { result.absorbed = true; return result; }
-      const amount = info.amount * (info.faction === 'enemy' ? ctx.mods.damageTakenMul : 1);
-      const hadShield = shield > 0;
-      result.shieldDamage = Math.min(shield, amount);
-      shield -= result.shieldDamage;
-      result.healthDamage = Math.min(hp, amount - result.shieldDamage);
-      hp -= result.healthDamage;
-      if (hp <= 0 && player.lastStandCharges > 0) { lastStandUsed++; hp = 1; shield = player.maxShield; ctx.fx.spawn('lastStand', center); ctx.audio.play('lastStand'); }
-      result.dealt = result.shieldDamage + result.healthDamage;
-      lastHit = ctx.time.now;
-      // The player owns ALL feedback of being hit.
-      const post = ctx.render.post;
-      if (result.healthDamage > 0) post.damageFlash = Math.max(post.damageFlash, 0.6); else post.shieldFlash = Math.max(post.shieldFlash, 0.6);
-      ctx.fx.spawn(result.healthDamage > 0 ? 'hitPlayer' : 'hitPlayerShield', info.point);
-      ctx.audio.play(result.healthDamage > 0 ? 'hurt' : 'hurtShield');
-      delta.copy(info.dir).multiplyScalar(info.knockback / PLAYER.MASS);
-      player.addImpulse(delta);
-      // Direction toward the source = -info.dir flattened; angle relative to the view (0 ahead, +PI/2 left).
-      const len = Math.hypot(info.dir.x, info.dir.z);
-      const dirX = len > 1e-6 ? -info.dir.x / len : 0, dirZ = len > 1e-6 ? -info.dir.z / len : 0;
-      const angle = len > 1e-6 ? wrapAngle(dirToYaw(dirX, dirZ) - yaw) : 0;
-      ctx.events.emit('player:damaged', { amount: result.dealt, shieldDamage: result.shieldDamage, healthDamage: result.healthDamage, info, dirX, dirZ, angle });
-      if (hadShield && shield <= 0) ctx.events.emit('player:shieldBroken', { info });
-      if (hp <= 0) {
-        alive = false; target.alive = false; result.killed = true;
-        endOverclock();
-        ctx.audio.play('death');
-        ctx.events.emit('player:died', { info });
-      }
-      return result;
-    },
+    takeDamage,
+
     heal(amount: number): number {
-      const gain = clamp(amount, 0, player.maxHp - hp);
-      hp += gain;
-      if (gain > 0) { ctx.fx.spawn('healPulse', center); ctx.events.emit('player:healed', { amount: gain, kind: 'health' }); }
+      const gain = vitals.heal(amount);
+      if (gain > 0) {
+        feedback.healed();
+        emitHealed(gain, 'health');
+        emitLowHealth(vitals.checkLow());
+      }
       return gain;
     },
+
     addShield(amount: number): number {
-      const gain = clamp(amount, 0, player.maxShield - shield);
-      shield += gain;
-      if (gain > 0) ctx.events.emit('player:healed', { amount: gain, kind: 'shield' });
+      const gain = vitals.addShield(amount);
+      if (gain > 0) emitHealed(gain, 'shield');
       return gain;
     },
-    launch(v: Vec3Like): void {
-      // Jump pad: replace the velocity; `launched` suspends air control until the next landing so the arc holds.
-      velocity.set(v.x, v.y, v.z);
-      grounded = false; launched = true;
+
+    launch(velocity: Vec3Like): void {
+      if (!vitals.alive) return;
+      motor.launch(velocity);
     },
-    addImpulse(v: Vec3Like): void {
-      velocity.set(velocity.x + v.x, velocity.y + v.y, velocity.z + v.z);
-      if (velocity.y > 0.5) grounded = false;
+
+    addImpulse(velocity: Vec3Like): void {
+      motor.addImpulse(velocity);
     },
-    teleport(p: Vec3Like, newYaw?: number, newPitch?: number): void {
-      position.set(p.x, p.y, p.z);
-      velocity.set(0, 0, 0);
-      launched = false;
-      player.setLook(newYaw ?? yaw, newPitch ?? pitch);
+
+    teleport(position: Vec3Like, yaw?: number, pitch?: number): void {
+      motor.teleport(position);
+      if (yaw !== undefined || pitch !== undefined) rig.setLook(yaw ?? rig.yaw, pitch ?? rig.pitch);
+      rig.snap();
+      syncBody();
     },
-    setLook(newYaw: number, newPitch: number): void {
-      yaw = newYaw; pitch = clamp(newPitch, -1.55, 1.55);
-      syncCamera();
+
+    setLook(yaw: number, pitch: number): void {
+      rig.setLook(yaw, pitch);
     },
-    getAimRay(origin: THREE.Vector3, dir: THREE.Vector3): void { origin.copy(eye); yawPitchToDir(yaw, pitch, dir); },
-    addRecoil(p: number, y: number): void { pitch = clamp(pitch + p, -1.55, 1.55); yaw += y; },
-    addShake(trauma: number): void { shake = clamp(shake + trauma * ctx.settings.data.screenShake, 0, 1); },
-    addShakeAt(p: Vec3Like, trauma: number, radius: number): void { player.addShake(trauma * clamp(1 - eye.distanceTo(p as THREE.Vector3) / radius, 0, 1)); },
-    setAds(amount: number, zoom: number, moveMul: number): void { ads = amount; adsZoom = zoom; adsMove = moveMul; },
-    setSpeedMultiplier(source: string, mul: number): void { if (mul === 1) speedMuls.delete(source); else speedMuls.set(source, mul); },
-    addOverclockCharge(points: number): void {
-      const was = overclock.ready;
-      overclock.charge = clamp(overclock.charge + points * ctx.mods.overclockGainMul, 0, 100);
-      overclock.ready = overclock.charge >= 100 && !overclock.active;
-      if (overclock.ready && !was) ctx.events.emit('overclock:ready', {});
+
+    getAimRay(origin: THREE.Vector3, dir: THREE.Vector3): void {
+      origin.copy(rig.eye);
+      dir.copy(rig.forward);
     },
-    activateOverclock(): boolean {
-      if (!overclock.ready || !alive) return false;
-      overclock.active = true; overclock.ready = false; overclock.charge = 0;
-      overclock.duration = PLAYER.OVERCLOCK_SECONDS + ctx.mods.overclockDurationBonus;
-      overclock.timeLeft = overclock.duration;
-      ctx.time.setScale('overclock', PLAYER.OVERCLOCK_SCALE);
-      ctx.render.post.overclock = 1;
-      ctx.events.emit('overclock:start', { seconds: overclock.duration });
-      return true;
+
+    addRecoil(pitch: number, yaw: number): void {
+      rig.addRecoil(pitch, yaw);
     },
+
+    addShake(trauma: number): void {
+      rig.addShake(trauma);
+    },
+
+    addShakeAt(position: Vec3Like, trauma: number, radius: number): void {
+      if (!(radius > 0)) return;
+      const dx = position.x - rig.eye.x;
+      const dy = position.y - rig.eye.y;
+      const dz = position.z - rig.eye.z;
+      rig.addShake(trauma * clamp01(1 - Math.sqrt(dx * dx + dy * dy + dz * dz) / radius));
+    },
+
+    setAds(amount: number, zoom: number, moveMul: number): void {
+      rig.setAds(amount, zoom);
+      const a = Number.isFinite(amount) ? clamp01(amount) : 0;
+      adsMoveMul = Number.isFinite(moveMul) ? lerp(1, clamp(moveMul, 0, 2), a) : 1;
+    },
+
+    setSpeedMultiplier(source: string, multiplier: number): void {
+      const next = Number.isFinite(multiplier) ? clamp(multiplier, 0, 4) : 1;
+      // Callers repeat their value every frame: only a change rebuilds the product.
+      if ((speedMuls.get(source) ?? 1) === next) return;
+      if (next === 1) speedMuls.delete(source);
+      else speedMuls.set(source, next);
+      externalMul = 1;
+      for (const value of speedMuls.values()) externalMul *= value;
+    },
+
+    addOverclockCharge,
+    activateOverclock,
 
     init(): void {
+      syncBody();
       ctx.combat.register(target);
       // Subscribed before the director (init order): the combo multiplier read here is the one BEFORE this kill.
-      ctx.events.on('enemy:killed', (e) => {
-        if (!e.byPlayer || !alive) return;
-        if (!overclock.active) player.addOverclockCharge(ENEMIES[e.type].overclockCharge * (e.crit ? 1.5 : 1) * (1 + 0.1 * (ctx.director.combo.multiplier - 1)));
-        if (ctx.mods.lifeOnKill > 0 && player.heal(ctx.mods.lifeOnKill) > 0) ctx.fx.spawn('lifeSteal', center);
-      });
-      // The fight is won: from here until the next reset() nothing can hurt the player (cleanup blasts,
-      // hazards or a fall during the staged death must not kill the victor).
-      ctx.events.on('boss:defeated', () => { bossDown = true; });
-      // The boss gives no charge on death: 1 point per 150 damage dealt to it instead.
-      ctx.events.on('hit:confirmed', (e) => {
-        if (alive && !overclock.active && ctx.enemies.boss?.id === e.targetId) player.addOverclockCharge(e.amount / 150);
-      });
+      subscriptions.push(
+        ctx.events.on('enemy:killed', (e) => {
+          if (!e.byPlayer || !vitals.alive) return;
+          if (!overclock.state.active) {
+            const base = ENEMIES[e.type]?.overclockCharge ?? 0;
+            addOverclockCharge(base * (e.crit ? 1.5 : 1) * (1 + 0.1 * (ctx.director.combo.multiplier - 1)));
+          }
+          const life = ctx.mods.lifeOnKill;
+          if (life > 0) {
+            const gain = vitals.heal(life);
+            if (gain > 0) {
+              feedback.lifeStolen();
+              emitHealed(gain, 'health');
+              emitLowHealth(vitals.checkLow());
+            }
+          }
+        }),
+        // The boss gives no charge on death: damage dealt to it charges instead.
+        ctx.events.on('hit:confirmed', (e) => {
+          if (overclock.state.active || !(e.amount > 0)) return;
+          const boss = ctx.enemies.boss;
+          if (boss && boss.id === e.targetId) addOverclockCharge(e.amount * BOSS_CHARGE_PER_DAMAGE);
+        }),
+        // The fight is won: nothing can hurt the victor until the next reset().
+        ctx.events.on('boss:defeated', () => {
+          vitals.setUntouchable();
+        }),
+        // The FOV slider is live while paused.
+        ctx.events.on('settings:changed', (e) => {
+          if (e.key === 'fov' && (ctx.game.mode === 'playing' || ctx.game.mode === 'paused')) rig.compose();
+        }),
+      );
     },
+
     reset(): void {
-      hp = player.maxHp; shield = player.maxShield; alive = true; target.alive = true; lastHit = -99; dashLeft = 0; ads = 0; adsZoom = 1; adsMove = 1; shake = 0;
-      lastStandUsed = 0; grounded = false; launched = false; bossDown = false; speedMuls.clear();
-      Object.assign(dash, { charges: 1, maxCharges: 1, cooldownLeft: 0, active: false });
-      Object.assign(overclock, { charge: 0, ready: false, active: false, timeLeft: 0 });
-      ctx.time.clearScale('overclock');
-      player.teleport(ctx.world.playerStart.position, ctx.world.playerStart.yaw, 0);
+      speedMuls.clear();
+      externalMul = 1;
+      adsMoveMul = 1;
+      vitals.reset();
+      overclock.reset();
+      assist.reset();
+      const start = ctx.world.playerStart;
+      motor.reset(start.position);
+      rig.reset(start.yaw);
+      feedback.restore(false);
+      target.alive = true;
+      syncBody();
     },
-    // Our update stops outside 'playing': restore every level we own, or it would stay on for the end screens.
-    onModeChange(mode: GameMode): void {
-      if (mode === 'playing' || mode === 'paused') return;
-      endOverclock();
-      ctx.render.post.lowHealth = ctx.render.post.overclock = ctx.render.post.dashBlur = 0;
-      ctx.audio.setMuffle(0);
-    },
+
     update(dt: number): void {
-      if (!alive) return;
       const input = ctx.input;
+      const alive = vitals.alive;
+
+      // Look is consumed exactly once per update, dead or alive, so nothing piles up.
       input.consumeLook(look);
-      yaw += look.yaw / (1 + (adsZoom - 1) * ads); pitch = clamp(pitch + look.pitch / (1 + (adsZoom - 1) * ads), -1.55, 1.55);
-      let speedMul = ctx.mods.moveSpeedMul * (1 + (adsMove - 1) * ads);
-      for (const m of speedMuls.values()) speedMul *= m;
-      const speed = (input.isDown('sprint') ? PLAYER.SPRINT : PLAYER.WALK) * speedMul;
-      const sin = Math.sin(yaw), cos = Math.cos(yaw);
-      const wx = (input.moveX * cos - input.moveY * sin) * speed, wz = (-input.moveX * sin - input.moveY * cos) * speed;
-      dash.maxCharges = 1 + ctx.mods.extraDashCharges; dash.cooldown = PLAYER.DASH_COOLDOWN * ctx.mods.dashCooldownMul;
-      if (dash.charges < dash.maxCharges && (dash.cooldownLeft -= dt) <= 0) { dash.charges++; dash.cooldownLeft = dash.charges < dash.maxCharges ? dash.cooldown : 0; }
-      if (input.justPressed('dash') && dash.charges > 0 && dashLeft <= 0) {
-        dash.charges--; if (dash.cooldownLeft <= 0) dash.cooldownLeft = dash.cooldown;
-        dashLeft = PLAYER.DASH_SECONDS; launched = false;
-        const len = Math.hypot(wx, wz);
-        velocity.x = (len > 0.01 ? wx / len : -sin) * PLAYER.DASH_SPEED; velocity.z = (len > 0.01 ? wz / len : -cos) * PLAYER.DASH_SPEED;
-        ctx.events.emit('player:dashed', { chargesLeft: dash.charges });
+      if (alive) {
+        const scale = rig.lookScale * assist.update(dt, rig.eye, rig.forward);
+        rig.look(look.yaw * scale, look.pitch * scale);
       }
-      dash.active = dashLeft > 0;
-      if (dashLeft > 0) dashLeft -= dt;
-      else if (!launched) { const k = grounded ? 14 : 3; velocity.x = damp(velocity.x, wx, k, dt); velocity.z = damp(velocity.z, wz, k, dt); }
-      if (grounded && input.justPressed('jump')) { velocity.y = jumpSpeed(PLAYER.JUMP_APEX, PLAYER.GRAVITY); grounded = false; ctx.events.emit('player:jumped', { double: false }); }
-      velocity.y -= PLAYER.GRAVITY * dt;
-      const wasGrounded = grounded, fallSpeed = -velocity.y;
-      delta.copy(velocity).multiplyScalar(dt);
-      ctx.collision.moveAndSlide(position, PLAYER.HALF_WIDTH, PLAYER.HEIGHT, delta, COL.PLAYER, grounded ? PLAYER.STEP_UP : 0.2, grounded && velocity.y <= 0 ? PLAYER.STEP_UP : 0, move);
-      grounded = move.grounded;
-      if (move.hitX) velocity.x = 0;
-      if (move.hitZ) velocity.z = 0;
-      if (grounded) { velocity.y = 0; launched = false; }
-      else if (move.hitCeiling) velocity.y = Math.min(velocity.y, 0);
-      if (grounded && !wasGrounded && fallSpeed > 3) ctx.events.emit('player:landed', { impactSpeed: fallSpeed });
-      if (ctx.time.now - lastHit > PLAYER.SHIELD_DELAY * ctx.mods.shieldDelayMul && shield < player.maxShield) shield = Math.min(player.maxShield, shield + PLAYER.SHIELD_REGEN * ctx.mods.shieldRegenMul * dt);
-      if (input.justPressed('overclock')) player.activateOverclock();
-      if (overclock.active && (overclock.timeLeft -= dt) <= 0) endOverclock();
-      ctx.render.post.lowHealth = clamp(1 - hp / (player.maxHp * PLAYER.LOW_HEALTH), 0, 1);
-      shake = damp(shake, 0, 4, dt);
-      syncCamera();
+
+      motorInput.moveX = input.moveX;
+      motorInput.moveY = input.moveY;
+      motorInput.jumpPressed = input.justPressed('jump');
+      motorInput.crouchHeld = input.isDown('crouch');
+      motorInput.crouchPressed = input.justPressed('crouch');
+      motorInput.sprintHeld = input.isDown('sprint');
+      motorInput.sprintPressed = input.justPressed('sprint');
+      motorInput.dashPressed = input.justPressed('dash');
+      motorInput.aiming = input.isDown('fire') || input.isDown('ads');
+      motor.update(dt, motorInput, rig.moveYaw, externalMul * adsMoveMul, alive);
+
+      const moved = motor.events;
+      if (moved.dashed) {
+        vitals.protect(PLAYER.DASH_IFRAMES);
+        const d = motor.dashDir;
+        rig.dashKick(d.x * Math.cos(rig.moveYaw) - d.z * Math.sin(rig.moveYaw));
+        feedback.dashed();
+        dashedPayload.chargesLeft = motor.dash.charges;
+        ctx.events.emit('player:dashed', dashedPayload);
+      }
+      if (moved.dashRecharged > 0) feedback.dashRecharged();
+      if (moved.slideStarted) feedback.slideStarted();
+      if (moved.slideEnded) feedback.slideEnded();
+      if (moved.jumped) {
+        rig.jump(moved.doubleJumped);
+        feedback.jumped(moved.doubleJumped);
+        jumpedPayload.double = moved.doubleJumped;
+        ctx.events.emit('player:jumped', jumpedPayload);
+      }
+      if (moved.landed) {
+        rig.land(moved.landSpeed);
+        if (moved.landHard) rig.addShake(MOVE.HARD_LANDING_TRAUMA);
+        feedback.landed(moved.landSpeed, moved.landHard);
+        landedPayload.impactSpeed = moved.landSpeed;
+        ctx.events.emit('player:landed', landedPayload);
+      }
+
+      vitals.update(dt);
+      const vital = vitals.events;
+      if (vital.regenStarted) feedback.shieldRegenStarted();
+      if (vital.recharged) {
+        feedback.shieldRecharged();
+        ctx.events.emit('player:shieldRecharged', NONE);
+      }
+      emitLowHealth(vital.lowChanged);
+
+      if (alive && input.justPressed('overclock') && !activateOverclock() && !overclock.state.active) {
+        feedback.overclockDenied();
+      }
+      if (overclock.update(dt)) {
+        feedback.overclockEnded();
+        ctx.events.emit('overclock:end', NONE);
+      }
+
+      feedback.update(dt);
+      rig.update(dt, vitals.alive, feedback.overclockLevel, ctx.mods.moveSpeedMul);
+      feedback.footsteps(rig.footfalls);
+      syncBody();
     },
-    // Recoil and shake added by weapons / combat during the substep reach the rendered camera in the same frame.
+
+    // Recoil, shake and teleports that happened later in the substep reach the rendered camera in the same frame.
     lateUpdate(): void {
-      if (alive) syncCamera();
+      syncBody();
+      rig.compose();
     },
-    dispose(): void { ctx.combat.unregister(targetId); },
+
+    // The update stops outside 'playing': every level, loop and time scale the player owns ends here.
+    onModeChange(mode: GameMode): void {
+      if (mode === 'playing') {
+        rig.compose();
+        return;
+      }
+      if (mode === 'paused') return;
+      if (overclock.end()) ctx.events.emit('overclock:end', NONE);
+      feedback.restore(true);
+    },
+
+    dispose(): void {
+      for (const off of subscriptions) off();
+      subscriptions.length = 0;
+      ctx.combat.unregister(targetId);
+      overclock.reset();
+      feedback.restore(true);
+    },
   };
   return player;
 }

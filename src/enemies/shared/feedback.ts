@@ -8,10 +8,28 @@
  */
 import { clearFxOptions, makeFxOptions, makeSoundOptions } from '../../core/make';
 import type { FxOptionsScratch } from '../../core/make';
-import type { EnemyKindFxId, EnemyKindSoundId, GameContext, Vec3Like } from '../../core/types';
+import type { EnemyKindFxId, EnemyKindSoundId, GameContext, LoopHandle, TelegraphHandle, Vec3Like } from '../../core/types';
 
 const sound = makeSoundOptions();
 const fx = makeFxOptions();
+
+/** What a kind holds before it has started its loop (and after the loop was stopped for it). */
+export const NO_LOOP: LoopHandle = Object.freeze({
+  active: false,
+  setPosition(): void {},
+  setVolume(): void {},
+  setPitch(): void {},
+  stop(): void {},
+});
+
+/** What a kind holds while it shows no ground marker. */
+export const NO_TELEGRAPH: TelegraphHandle = Object.freeze({
+  active: false,
+  setPosition(): void {},
+  setRadius(): void {},
+  setProgress(): void {},
+  cancel(): void {},
+});
 
 /** Positional one-shot bound to the actor: cut when it dies, stands down or is removed. */
 export function sayOwned(

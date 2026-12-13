@@ -121,7 +121,7 @@ first in the Sunday 3:36 AM slot, ran start to finish in about two hours without
 | world | built (72 unit tests; smoke passes; the bot reaches victory in the three-zone level) |
 | render | built (97 unit tests; smoke passes; verified in software GL only, not yet on a real GPU) |
 | player | built (92 unit tests; smoke passes; aim assist covered by unit tests only) |
-| weapons | stub |
+| weapons | built (56 unit tests; smoke passes; four guns, grenades and melee seen in the running game) |
 | combat | built (141 unit tests; smoke and god-mode campaign pass) |
 | director | stub |
 | enemies (manager + skitter, tick, riveter) | built (167 unit tests; smoke passes; the other four kinds still use the placeholder) |

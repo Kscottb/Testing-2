@@ -1,0 +1,83 @@
+{
+ "summary": "The weapon system is built and replaces the stub in /home/user/Testing-2/src/weapons/index.ts (factory createWeaponSystem(ctx) kept). All gates pass: type-check clean, 56 weapons unit tests, the 924-test whole suite, and the dev smoke test (48/48).\n\nWhat ships:\n- Logic: auto / semi / charge triggers with frame-rate-exact timing, hitscan / pellets / piercing beam / projectile delivery, spread, recoil patterns, falloff, magazines and reserves, all four reload styles, auto-reload, switch lower/raise, 120 ms input buffering, dry fire, low-ammo pitch, live perk modifiers, Overclock ammo rule, shot/hit accounting, every 'weapon:*' event, chain lightning and explosive crits, grenades and melee.\n- View: four distinct guns plus gauntlet hands built from primitives, on-model muzzle flash, lit ammo readout, and spring-driven animation for sway, bob, jump/land, sprint, slide, ADS, recoil, pump/bolt/rack, rail charge, reloads, swap, melee and grenade.\n\nThree things the pictures caught late, all fixed:\n- The ammo readout was invisible on every gun (the pane was buried inside its housing). It is now lit and legible; the breaker's housing was also moved because it covered the screen centre in ADS.\n- Reloads rolled the gun the wrong way, hiding the left hand's work. Each gun now has its own reload pose with the magazine well toward screen centre.\n- Casings looked like large blobs when firing aimed. They are now released 22 cm further out, scaled by the aim amount.\n\nAlso added after the live measurements: the weapon sinks out of view when the player dies and comes back up on revival, standing down resets the 'weapon' speed multiplier, and rocket chain arcs require the direct hit to have dealt damage (same rule as hitscan).\n\nsrc/data/weapons.ts is untouched and nothing outside src/weapons/** was edited. Sounds are verified only as calls, never by ear. The running log is /tmp/claude-0/-home-user-Testing-2/6bb73113-d5ad-55b7-9619-608c6eaa77e8/scratchpad/weapons/HANDOVER.md.",
+ "files": [
+  "/home/user/Testing-2/src/weapons/index.ts",
+  "/home/user/Testing-2/src/weapons/arsenal.ts",
+  "/home/user/Testing-2/src/weapons/ballistics.ts",
+  "/home/user/Testing-2/src/weapons/extras.ts",
+  "/home/user/Testing-2/src/weapons/procs.ts",
+  "/home/user/Testing-2/src/weapons/trigger.ts",
+  "/home/user/Testing-2/src/weapons/slots.ts",
+  "/home/user/Testing-2/src/weapons/spread.ts",
+  "/home/user/Testing-2/src/weapons/recoil.ts",
+  "/home/user/Testing-2/src/weapons/accounting.ts",
+  "/home/user/Testing-2/src/weapons/aim.ts",
+  "/home/user/Testing-2/src/weapons/feed.ts",
+  "/home/user/Testing-2/src/weapons/tuning.ts",
+  "/home/user/Testing-2/src/weapons/testkit.ts",
+  "/home/user/Testing-2/src/weapons/logic.test.ts",
+  "/home/user/Testing-2/src/weapons/arsenal.test.ts",
+  "/home/user/Testing-2/src/weapons/view/build.ts",
+  "/home/user/Testing-2/src/weapons/view/materials.ts",
+  "/home/user/Testing-2/src/weapons/view/models.ts",
+  "/home/user/Testing-2/src/weapons/view/rig.ts"
+ ],
+ "gates": {
+  "typecheck": "PASS. `npx tsc --noEmit 2>&1 | grep -E \"^src/weapons/\"` prints nothing; the whole tree reports 0 `error TS` lines. Last run after the final code change.",
+  "unitTests": "PASS. `npx vitest run src/weapons`: 2 files, 56 tests, 56 passed (logic.test.ts 28, arsenal.test.ts 28). Whole suite `npx vitest run`: 40 files, 924 tests, all passed.",
+  "smoke": "PASS. `node tools/smoke.mjs --mode dev --port 5217`: ok true, 48 of 48 checks, exit 0. Run twice after the final code change, both passed (including 'shots are counted', 'a spawned enemy can be shot dead', 'no errors recorded by the game', 'no console / page errors').",
+  "liveCheck": "Dev server on port 5217 through tools/harness.mjs, test mode, quality high. Every run ended with 0 game errors and 0 console errors.\n\nPictures looked at with the Read tool (all in /tmp/claude-0/-home-user-Testing-2/6bb73113-d5ad-55b7-9619-608c6eaa77e8/scratchpad/weapons/shots):\n- 960x540: every gun idle, mid-fire with the flash visible, ADS, two reload moments (series c and f), plus a 5-frame reload sequence per gun (series r).\n- 960x540: melee contact frame, grenade wind-up and release.\n- 960x540 motion (series m): sprint carry, slide, jump, turn lag, switch lower and raise, lance charging, aimed vector fire, breaker pump with the shell leaving, death.\n- 1280x720 (series g): idle and ADS with the readouts lit and legible (25/288, 06/48, 05/30, 04/20); amber readout at 3 rounds (k-vector-low.png).\n- 844x390 phone landscape (series e and h): idle, fire, ADS, reload.\n- Not every frame of the last full series (f) was opened; a sample of each kind was.\n\nMeasured:\n- Fresh run: vector only, 36/180, 2 grenades, counters 0. A second run after giveAll + hornet + rocket + grenade is identical.\n- Fire rate: vector held 2.0 s gives 24 shots at dt 1/20, 1/30, 1/60, 1/144 and 1/240.\n- Overclock: 12 shots in 1 s at time scale 0.4, magazine stays 36, grenades 2 -> 1.\n- Levels: aimed adsVignette 0.45, adsAmount 1, fov 57.8; after menu() both 0. After death both 0 and no shot with fire held.\n- Shader programs: 58 before and 58 after every gun went through switch, fire, reload, grenade and melee with rendering on.\n- budget()['view:weapons']: at most 8 visible meshes and 4,142 triangles (limit 12 draws).\n- Accounting: 3-round burst on a riveter 3/3, then 2 at the sky -> 5/3; director stats.shots / hits match.\n- Chain lightning (1 stack): one vector tap takes 4.9 hp off both neighbours (14 x 0.35).\n- Rocket direct hit: the pull is credited exactly once from 'hit:confirmed' (3 events, 1 open pull); neighbours 6 m away (outside the 5 m splash) lose 38.5 each (110 x 0.35) through the queued arc. Re-measured after the dealt > 0 rule.\n- Explosive crits: a lance weak-point kill on a skitter also kills the skitter 1.6 m beside it (1 shot, 1 hit, 2 kills).\n- Breaker: reload interrupted by a fire press (mag 4 -> 3, reloading false). Dry fire with no reserve emits exactly one 'weapon:empty'."
+ },
+ "contractRequests": [
+  "Clarification only, no code change needed: section 16 should say whether a direct hit that a shield absorbed completely (DamageResult.dealt === 0) may start a chain-lightning arc. I implemented no arc without dealt > 0 for both hitscan and rockets.",
+  "Clarification only: section 16 should say whether reset() announces the starting rifle with 'weapon:unlocked'. The old stub emitted it; my reset() is silent and only unlock() emits. If the director or UI relied on the stub's event at run start, they need to know.",
+  "FX-owned, not core: the casing layers in /home/user/Testing-2/src/fx/library.ts (casingVector 7.5 cm, casingBreaker 12 cm) are absolute-size, so FxOptions.scale cannot size them. Either honour scale for those two recipes or shrink them; I worked around it by releasing the case further from the eye when aimed."
+ ],
+ "judgementCalls": [
+  "reset() is silent: the rifle is granted without 'weapon:unlocked'. unlock() emits once per weapon and never plays a sound.",
+  "switchTo() changes `current` immediately. The model lowers for 0.13 s, then raises over equipSeconds; firing is allowed from 85 % of the raise; `switching` stays true for the whole animation.",
+  "Magazine reloads cannot be interrupted by firing. The rounds arrive at the 'in' stage (about 60 %), which is where 'weapon:reloaded' is emitted; a switch after that point keeps the rounds.",
+  "The shell-by-shell reload gives way to a fire PRESS (not a hold) when at least one shell is in the tube, with a 0.1 s delay. 'weapon:reloaded' is emitted once, at the end or at the interrupt.",
+  "Empty magazine with reserve: a pull starts the reload instead of clicking. The click and 'weapon:empty' happen only with no reserve, once per pull.",
+  "With free ammo (Overclock or debug.infiniteAmmo) the gun fires from an empty magazine and auto-reload is held back while fire is held.",
+  "Melee cancels a reload and a charge. A grenade pauses the reload and drops a charge. The grenade is consumed at the release (0.17 s after the press), not at the press.",
+  "Chain lightning is star-shaped from the primary target: the nearest (1 + stacks) enemies within 7 m with line of sight, each for 35 % of the attacker-side damage the whole pull put into that target. Rocket direct hits are queued from the enemy events and resolved on the next weapons update, because applying damage inside the event handler would re-enter the emitter.",
+  "The explosive-crit blast is 40 per stack, radius 3.5 m, not multiplied by damageMul, and excludes the victim. A kill by 'explosiveCrit' never chains another blast.",
+  "ADS is forced out while reloading, switching, striking or throwing. The zoom of the weapon the aim was raised with is kept while it blends out.",
+  "The scoped LANCE model and hands are hidden above ads 0.9 because the scope picture is the UI's.",
+  "When the player dies the weapon sinks out of view over 0.3 s; if he becomes alive again without a reset it is raised again. This was not in the assignment.",
+  "At most 4 shots are released per update, so a frame hitch never dumps a magazine. Below about 3 fps the vector therefore fires slower than its nominal rate.",
+  "Tracers are skipped for hits closer than 2.5 m. Only the first pellets of a blast get the full world-impact burst and at most 2 impact sounds; the rest get the light pellet spark.",
+  "When aimed, the spent case is released up to 22 cm further out and 3.5 cm lower than the real ejection port, so the absolute-size fx casing does not fill the view.",
+  "The muzzle uses ctx.fx.lightFlash (the pooled light whose intensity 1 is documented as a rifle muzzle flash) in addition to render.muzzleFlash. No light of my own is created.",
+  "src/data/weapons.ts was left as delivered. Without a human play session with sound I had no evidence that justified changing a number.",
+  "The left hand is a rigid mirrored gauntlet fist with no finger articulation. During reloads the gun's own magazine, cell or rack mesh travels with the hand instead of a separate prop."
+ ],
+ "integrationNotes": [
+  "UI: draw the scope overlay when weapons.current.def.scope && weapons.adsAmount > 0.9. From that point the lance model and hands are hidden and post.adsVignette is 1; until the UI draws it the scoped view has no reticle. Crosshair gap comes from weapons.spread (half-angle in radians, already includes stance and ADS).",
+  "UI / director: 'weapon:switched' fires at the moment of the request (current changes immediately). 'weapon:reloadStart'.seconds is the planned duration with the live reload perk. 'weapon:reloaded' fires when the rounds arrive, not when the animation ends.",
+  "Director: shotsFired / shotsHit follow the contract. A rocket pull is credited by the first 'hit:confirmed' whose weapon is 'hornet' and expires after 10 s. The state after reset() was verified live.",
+  "Player: weapons write setAds(amount, zoom, moveMul) and setSpeedMultiplier('weapon', def.moveMul) on every update. On death and on any mode other than playing / paused they write setAds(0, 1, 1), setSpeedMultiplier('weapon', 1) and post.adsVignette = 0. Recoil goes through addRecoil(pitch, yaw) with yaw positive = left.",
+  "Combat: rockets and grenades are spawned at eye + aim * 0.6 with visualOrigin at the muzzle / left hand. The grenade carries damage 0 plus splash. Explosive crits call combat.explode with weapon 'explosiveCrit', faction 'player', selfDamageMul 0, excludeId = victim, visual 'small'.",
+  "Enemies: chain lightning uses ctx.enemies.queryRadius and reads id, alive, spawning, dying and aimPoint from the handles. Rocket arcs read e.result.dealt from 'enemy:damaged' and e.info from 'enemy:killed'.",
+  "Audio: every sound is a WeaponsSoundId from the contract, played with priority 3 (impacts 1 to 2). 'lanceChargeLoop' is acquired lazily while audio.unlocked, retried every 0.25 s, and its pitch and volume follow the charge. Nothing was verified by ear.",
+  "FX: player-hand effects (muzzle*, casing*, lanceDischarge, lanceCharge, hornetBackblast, meleeSwing, tracers, rail beam) are spawned with clock 'player'; impact sparks and decals stay on the world clock. 'lanceCharge' is streamed every FX_STREAM_INTERVAL while charging.",
+  "Render: one root named 'weapons' in ctx.viewScene, everything warmed in init with render.warm(root, 'view'). The shader program count stayed at 58 through every state. No shadows, no lights, own materials only.",
+  "Tests: /home/user/Testing-2/src/weapons/testkit.ts imports (does not modify) /home/user/Testing-2/src/combat/testkit.ts. A change to combat's test rig can break the weapons tests.",
+  "The working tree is being committed by something else ('Snapshot of weapons and elite enemies in progress'). I ran no state-changing git command."
+ ],
+ "openIssues": [
+  "Sound was never heard. The harness has no audio output and the summary of my earlier work records audio and UI as stubs at that time; I did not re-check that. Sound ids, counts and pitches are verified only as calls in unit tests.",
+  "No scope overlay exists unless the UI draws it: aiming the LANCE currently shows the zoomed world with full vignette and no reticle or gun.",
+  "Only virtual buttons through the debug API were used. Real mouse, keyboard, touch and gamepad input, and rumble on hardware, were not tested by me.",
+  "Performance was measured only on the harness's software renderer (at most 8 view draw calls, 4,142 triangles, 58 programs stable). No real-GPU frame timing was taken.",
+  "No human play-feel pass: recoil patterns, spread feel, reload stage timing, melee lunge and grenade loft are judged from numbers and still frames. src/data/weapons.ts is unchanged.",
+  "Hands are rigid fists. The hornet reload shows the rack sliding and turning with the hand at it, but no rocket prop being inserted; the breaker reload shows the hand at the port without a visible shell in it.",
+  "In ADS the breaker and hornet bodies fill roughly the lower-centre third of the screen. The sights are on centre and unobstructed, but the guns are chunky there.",
+  "The hip-fire ammo readout is about 35 to 45 px wide at 960x540 and smaller at 844x390: legible at 720p and above, marginal on a phone. It is clearly legible in ADS at every size tested.",
+  "Casings fired while aimed are still fairly large (the fx sprite is an absolute 7.5 cm). The shifted release point reduces them to hip-fire size but does not make them small.",
+  "The slab primitive in /home/user/Testing-2/src/weapons/view/build.ts produces parts larger than their nominal section by 0.7 x chamfer between the bevelled ends. This is now documented and the readout accounts for it, but the dimensions written in models.ts are nominal, not exact.",
+  "The live chain-lightning check against a fully shielded target was not repeated after the dealt > 0 rule; that case is covered only by a unit test. The earlier bulwark run (before the rule) showed arcs with the bulwark's hp unchanged, which I did not investigate further.",
+  "Process notes: an early screenshot script of mine wrote 12 PNGs into /home/user/Testing-2/shots; I moved them to the scratch directory and removed the empty directory. I also stopped one slow measurement script of my own by its process id and re-ran it in smaller parts."
+ ]
+}

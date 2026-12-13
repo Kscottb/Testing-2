@@ -33,6 +33,33 @@ const IDENTITY = new THREE.Matrix4();
 /** Triangle list of a box-like solid from 8 corners (see MeshBuilder.hexa). */
 const HEXA_TRIANGLES = [0, 1, 2, 0, 2, 3, 4, 6, 5, 4, 7, 6, 0, 4, 5, 0, 5, 1, 1, 5, 6, 1, 6, 2, 2, 6, 7, 2, 7, 3, 3, 7, 4, 3, 4, 0];
 
+/**
+ * True when the 8 corners of a hexa() are listed mirrored (a left-handed ring order): the mean edges of
+ * the solid along its three directions then form a right-handed triple instead of a left-handed one.
+ */
+function hexaIsMirrored(c: ArrayLike<number>): boolean {
+  const edge = (to: number, from: number, axis: number): number => (c[to * 3 + axis] as number) - (c[from * 3 + axis] as number);
+  const mean = (axis: number, pairs: readonly (readonly [number, number])[]): number => {
+    let sum = 0;
+    for (const [to, from] of pairs) sum += edge(to, from, axis);
+    return sum;
+  };
+  const U = [[1, 0], [2, 3], [5, 4], [6, 7]] as const;
+  const W = [[3, 0], [2, 1], [7, 4], [6, 5]] as const;
+  const V = [[4, 0], [5, 1], [6, 2], [7, 3]] as const;
+  const ux = mean(0, U);
+  const uy = mean(1, U);
+  const uz = mean(2, U);
+  const wx = mean(0, W);
+  const wy = mean(1, W);
+  const wz = mean(2, W);
+  const vx = mean(0, V);
+  const vy = mean(1, V);
+  const vz = mean(2, V);
+  // (u x w) . v: negative for the documented corner order.
+  return (uy * wz - uz * wy) * vx + (uz * wx - ux * wz) * vy + (ux * wy - uy * wx) * vz > 1e-12;
+}
+
 /** U coordinate into the glow mask: left texel = lit metal, right texel = emissive. */
 const U_METAL = 0.25;
 const U_GLOW = 0.75;
@@ -112,8 +139,12 @@ export class MeshBuilder {
    */
   hexa(corners: ArrayLike<number>, hex: number, opts?: PartOptions, matrix: THREE.Matrix4 = IDENTITY): this {
     const flat = new Float32Array(HEXA_TRIANGLES.length * 3);
+    // The left-hand twin of a part is usually written as the same corners with x negated (`s * x`),
+    // which lists them the other way round: such a solid is turned right side out here.
+    const mirrored = hexaIsMirrored(corners);
     for (let i = 0; i < HEXA_TRIANGLES.length; i++) {
-      const corner = (HEXA_TRIANGLES[i] as number) * 3;
+      const slot = mirrored && i % 3 !== 0 ? i + (i % 3 === 1 ? 1 : -1) : i;
+      const corner = (HEXA_TRIANGLES[slot] as number) * 3;
       flat[i * 3] = corners[corner] as number;
       flat[i * 3 + 1] = corners[corner + 1] as number;
       flat[i * 3 + 2] = corners[corner + 2] as number;

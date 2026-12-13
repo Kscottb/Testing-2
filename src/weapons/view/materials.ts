@@ -5,7 +5,6 @@
  * Nothing here is ever used in the world scene.
  */
 import * as THREE from 'three';
-import { RENDER_ORDER } from '../../core/constants';
 import { PALETTE, hexCss } from '../../core/palette';
 import { FINISH, FINISH_COUNT } from './build';
 
@@ -13,10 +12,12 @@ import { FINISH, FINISH_COUNT } from './build';
 export const TONE = {
   shell: PALETTE.weaponShell,
   graphite: PALETTE.weaponGraphite,
-  dark: 0x15181c,
-  steel: 0x6b727b,
+  /** Large receiver faces: the graphite one step lighter so its planes read at dusk. */
+  slate: 0x474e57,
+  dark: 0x1d2126,
+  steel: 0x8d959e,
   gunmetal: PALETTE.gunmetalLight,
-  rubber: 0x101214,
+  rubber: 0x17191c,
   brass: 0xb9903f,
   glow: PALETTE.player,
   lens: 0x0a1a22,
@@ -25,7 +26,7 @@ export const TONE = {
 /** [roughness, metalness, emissive strength 0..1] per finish column. */
 const FINISH_TABLE: Readonly<Record<number, readonly [number, number, number]>> = {
   [FINISH.shell]: [0.42, 0.25, 0],
-  [FINISH.polymer]: [0.62, 0.3, 0],
+  [FINISH.polymer]: [0.5, 0.35, 0],
   [FINISH.metal]: [0.3, 0.95, 0],
   [FINISH.rubber]: [0.85, 0.05, 0],
   [FINISH.glow]: [0.4, 0, 1],
@@ -145,7 +146,7 @@ export function createViewMaterials(): ViewMaterials {
     emissive: 0xffffff,
     emissiveMap: emissive,
     emissiveIntensity: 3.2,
-    envMapIntensity: 1,
+    envMapIntensity: 1.5,
   });
   // The glow finish lights with its own vertex colour: emissive = map * vertex colour.
   body.onBeforeCompile = (shader) => {
@@ -242,5 +243,3 @@ export function createViewMaterials(): ViewMaterials {
     },
   };
 }
-
-export { RENDER_ORDER };

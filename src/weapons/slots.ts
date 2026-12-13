@@ -172,7 +172,7 @@ export class WeaponSlot implements WeaponState {
     const per = this.def.reloadSeconds / this.speed();
     let left = dt;
     // A phase boundary inside the step hands the remainder to the next phase.
-    for (let guard = 0; guard < 64 && this.phase !== 'none'; guard++) {
+    for (let guard = 0; guard < 64 && this.reloading; guard++) {
       const room = this.phaseLength - this.phaseTime;
       const use = left < room ? left : room;
       this.phaseTime += use;

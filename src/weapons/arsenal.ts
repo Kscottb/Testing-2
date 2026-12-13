@@ -30,6 +30,7 @@ import { Trigger } from './trigger';
 import type { TriggerFrame, TriggerHost } from './trigger';
 import {
   ADS_VIGNETTE,
+  CASING_ADS_SHIFT,
   INPUT_BUFFER_SECONDS,
   LOOP_RETRY_SECONDS,
   LOW_AMMO,
@@ -98,6 +99,7 @@ export class Arsenal {
   private readonly soundOpts = makeSoundOptions();
   private readonly loopOpts: LoopOptions = { volume: 0.5, pitch: 0.8, fadeIn: 0.04, priority: 3 };
   private readonly point = new THREE.Vector3();
+  private readonly viewPoint = new THREE.Vector3();
   private readonly right = new THREE.Vector3();
   private readonly up = new THREE.Vector3();
   private readonly host: TriggerHost;
@@ -200,6 +202,7 @@ export class Arsenal {
     this.extras.stop();
     this.fireBuffer = this.reloadBuffer = this.meleeBuffer = this.grenadeBuffer = this.switchBuffer = 0;
     this.ctx.player.setAds(0, 1, 1);
+    this.ctx.player.setSpeedMultiplier('weapon', 1);
     this.ctx.render.post.adsVignette = 0;
     this.publish();
   }
@@ -283,9 +286,9 @@ export class Arsenal {
     if (isProjectileGun(weapon)) this.ledger.confirm(weapon, this.clock);
   }
 
-  /** An enemy took damage (or died of it): a direct rocket hit may arc. */
-  enemyStruck(enemyId: number, at: THREE.Vector3, info: Readonly<DamageInfo>): void {
-    if (info.faction !== 'player' || info.splash || !isProjectileGun(info.weapon)) return;
+  /** An enemy took damage (or died of it): a direct rocket hit that got through may arc. */
+  enemyStruck(enemyId: number, at: THREE.Vector3, info: Readonly<DamageInfo>, dealt: number): void {
+    if (!(dealt > 0) || info.faction !== 'player' || info.splash || !isProjectileGun(info.weapon)) return;
     this.procs.queueChain(enemyId, at, info.amount);
   }
 
@@ -305,10 +308,22 @@ export class Arsenal {
         this.down = true;
         this.cancelReload();
         this.standDown();
+        this.swap = Swap.Idle;
+        this.shown = this.current.id;
+        this.ready = false;
+      }
+      // The weapon sinks out of a dead man's view.
+      if (this.lowered < 1) {
+        this.lowered = Math.min(1, this.lowered + dt / SWITCH.DEATH_LOWER_SECONDS);
+        this.publish();
       }
       return;
     }
-    this.down = false;
+    if (this.down) {
+      // Back on his feet without a new run: the weapon comes up again.
+      this.down = false;
+      this.swap = Swap.Raising;
+    }
     this.clock += dt;
     this.ledger.update(this.clock);
     this.procs.flush();
@@ -552,7 +567,13 @@ export class Arsenal {
     fx.normal.copy(fx.dir);
     fx.velocity.copy(ctx.player.velocity);
     fx.clock = 'player';
-    ctx.fx.spawn(feel.casingFx, ctx.render.viewToWorld(this.anchors.eject, this.point), fx);
+    // Down the sights the port is a hand's width from the eye: the case is let go a little further out.
+    const out = this.ads;
+    this.viewPoint.copy(this.anchors.eject);
+    this.viewPoint.x += CASING_ADS_SHIFT.x * out;
+    this.viewPoint.y += CASING_ADS_SHIFT.y * out;
+    this.viewPoint.z += CASING_ADS_SHIFT.z * out;
+    ctx.fx.spawn(feel.casingFx, ctx.render.viewToWorld(this.viewPoint, this.point), fx);
   }
 
   /** The action is worked after a shot (pump): its sound, the late shell, the animation cue. */

@@ -108,6 +108,12 @@ const BLIND_RANGE = 30;
 /** A stomp needs its target within this height of its own floor. */
 const STOMP_LEVEL = 2.2;
 const RECOVER_SECONDS = 0.55;
+/** Seconds before it braces again after a volley of which no shell found a free arc. */
+const NO_ARC_RETRY = 1.5;
+/** Seconds between two looks for a free mortar arc while it waits to fire. */
+const ARC_REFRESH = 0.4;
+/** After a stagger it does not attack for this long. */
+const STAGGER_GRACE = 0.9;
 /** Half width of the body box that must stay out of walls, and how far ahead it is probed. */
 const BODY_HALF = 1.05;
 const BODY_LOOK = 0.5;
@@ -239,6 +245,8 @@ function createBulwark(ctx: GameContext, actor: EnemyActor): BulwarkBehavior {
    * fraction costs a heap allocation on every write, a field of an object does not.
    */
   const s = {
+    /** Seconds the pose advances by: set before pose(), so that no fraction crosses a call. */
+    dt: 0,
     dx: 0,
     dz: 0,
     dist: 0,
@@ -251,6 +259,8 @@ function createBulwark(ctx: GameContext, actor: EnemyActor): BulwarkBehavior {
     shellLeft: 0,
     shellIndex: 0,
     fired: 0,
+    arcLeft: 0,
+    arcFree: 0,
     tube: 1,
     front: 0,
     ringY: 0,
@@ -316,7 +326,7 @@ function createBulwark(ctx: GameContext, actor: EnemyActor): BulwarkBehavior {
   };
 
   /** Rest points of the feet in the world, the gait, and the footfalls. */
-  const stride = (dt: number): void => {
+  const stride = (): void => {
     const p = actor.position;
     const sin = Math.sin(actor.yaw);
     const cos = Math.cos(actor.yaw);
@@ -330,7 +340,8 @@ function createBulwark(ctx: GameContext, actor: EnemyActor): BulwarkBehavior {
       (gait.rests[i] as THREE.Vector3).set(p.x + lx * cos, p.y, p.z - lx * sin);
     }
     const before = gait.moving;
-    gait.update(dt, v);
+    gait.dt = s.dt;
+    gait.update(v);
     // A foot that has just lifted off comes down on the floor that is THERE (stairs, ramps).
     if (gait.moving >= 0 && gait.moving !== before) {
       const to = (gait.feet[gait.moving] as Foot).to;
@@ -348,7 +359,8 @@ function createBulwark(ctx: GameContext, actor: EnemyActor): BulwarkBehavior {
   };
 
   /** Hips, hull and tubes: the weight of the frame over its legs. */
-  const poseFrame = (dt: number): void => {
+  const poseFrame = (): void => {
+    const dt = s.dt;
     const sin = Math.sin(actor.yaw);
     const cos = Math.cos(actor.yaw);
     const v = actor.velocity;
@@ -396,7 +408,8 @@ function createBulwark(ctx: GameContext, actor: EnemyActor): BulwarkBehavior {
   };
 
   /** Shield, vents and the lights of the hull. */
-  const poseLights = (dt: number): void => {
+  const poseLights = (): void => {
+    const dt = s.dt;
     const hit = flash.update(dt);
     s.shieldFlash = s.shieldFlash > 0.004 ? s.shieldFlash * Math.exp(-11 * dt) : 0;
     s.shieldFade = damp(s.shieldFade, pool.up ? 1 : 0, pool.up ? 4 : 30, dt);
@@ -418,12 +431,13 @@ function createBulwark(ctx: GameContext, actor: EnemyActor): BulwarkBehavior {
     chassis.emissiveIntensity = BULWARK_CHASSIS_GLOW * (1 + rage * 0.9 + s.brace * 0.8) + hit * FLASH_GLOW + overload;
   };
 
-  const pose = (dt: number): void => {
-    stride(dt);
-    poseFrame(dt);
+  /** Pose everything for a step of `s.dt` seconds (a field: see the note on `s`). */
+  const pose = (): void => {
+    stride();
+    poseFrame();
     place();
     poseLegs();
-    poseLights(dt);
+    poseLights();
   };
 
   // --- shield ------------------------------------------------------------------------------------
@@ -440,8 +454,6 @@ function createBulwark(ctx: GameContext, actor: EnemyActor): BulwarkBehavior {
     hum = NO_LOOP;
     s.shellsLeft = 0;
     s.front = 0;
-    if (s.cooldown < 1.5) s.cooldown = 1.5;
-    if (s.stompLeft < 1) s.stompLeft = 1;
     attack.go('stagger');
     at.copy(actor.aimPoint).addScaledVector(want.set(-Math.sin(actor.yaw), 0, -Math.cos(actor.yaw)), 1.4);
     burst(ctx, 'bulwarkShieldBreak', at);
@@ -547,6 +559,20 @@ function createBulwark(ctx: GameContext, actor: EnemyActor): BulwarkBehavior {
     return true;
   };
 
+  /**
+   * Is there an arc from the tubes to where the target stands right now? Asked before it braces, so
+   * that it does not wind up under a roof for a volley it cannot fire.
+   */
+  const canLob = (): boolean => {
+    const feet = ctx.player.position;
+    tubeMouth(s.tube, muzzle);
+    target.set(feet.x, ctx.nav.heightAt(feet.x, feet.z, feet.y), feet.z);
+    lobVelocity(muzzle, target, mortarSeconds, mortarGravity, lob);
+    if (arcClear(muzzle, mortarGravity)) return true;
+    lobVelocity(muzzle, target, mortarSeconds, mortarLowGravity, lob);
+    return arcClear(muzzle, mortarLowGravity);
+  };
+
   /** Lob one shell. False when no arc to its point is free (under a roof): that shell is not fired. */
   const launch = (): boolean => {
     const player = ctx.player;
@@ -591,8 +617,8 @@ function createBulwark(ctx: GameContext, actor: EnemyActor): BulwarkBehavior {
 
   const endVolley = (): void => {
     ctx.enemies.releaseAttackToken(actor.id);
-    // A volley that could not be fired at all (no free arc) is tried again soon.
-    const pause = s.fired > 0 ? def.attackCooldown * (0.9 + ctx.rng.next() * 0.25) : 1.5;
+    // A volley that could not be fired at all (the arc closed while it braced) is tried again soon.
+    const pause = s.fired > 0 ? def.attackCooldown * (0.9 + ctx.rng.next() * 0.25) : NO_ARC_RETRY;
     s.cooldown = pause * (s.enraged === 1 ? enrageCooldownMul : 1);
     s.shellsLeft = 0;
     attack.go('recover');
@@ -681,13 +707,16 @@ function createBulwark(ctx: GameContext, actor: EnemyActor): BulwarkBehavior {
         if (!ctx.enemies.canAttack) break;
         if (s.stompLeft <= 0 && s.dist <= stompRange && Math.abs(ctx.player.position.y - actor.position.y) <= STOMP_LEVEL) {
           beginStomp();
-        } else if (
-          s.cooldown <= 0 &&
-          s.dist >= mortarMinRange &&
-          s.dist <= def.rangeMax &&
-          (s.unseen <= 0 || s.dist <= BLIND_RANGE) &&
-          ctx.enemies.tryAcquireAttackToken(actor.id)
-        ) {
+        } else if (s.cooldown <= 0 && s.dist >= mortarMinRange && s.dist <= def.rangeMax && (s.unseen <= 0 || s.dist <= BLIND_RANGE)) {
+          // The arc costs a fan of rays: it is looked at a few times a second, not on every substep
+          // of the wait for a token. Under a roof there is no volley; it keeps closing in.
+          s.arcLeft -= dt;
+          if (s.arcLeft <= 0) {
+            s.arcLeft = ARC_REFRESH;
+            s.arcFree = canLob() ? 1 : 0;
+          }
+          if (s.arcFree === 0 || !ctx.enemies.tryAcquireAttackToken(actor.id)) break;
+          s.arcLeft = 0;
           s.shellsLeft = mortarCount + (s.enraged === 1 ? enrageMortars : 0);
           s.shellIndex = 0;
           s.fired = 0;
@@ -726,7 +755,11 @@ function createBulwark(ctx: GameContext, actor: EnemyActor): BulwarkBehavior {
         if (attack.time >= RECOVER_SECONDS) attack.go('idle');
         break;
       case 'stagger':
-        if (attack.time >= staggerSeconds) attack.go('idle');
+        if (attack.time < staggerSeconds) break;
+        // It needs a moment to find its feet before it attacks again.
+        if (s.cooldown < STAGGER_GRACE) s.cooldown = STAGGER_GRACE;
+        if (s.stompLeft < STAGGER_GRACE) s.stompLeft = STAGGER_GRACE;
+        attack.go('idle');
         break;
     }
   };
@@ -836,6 +869,8 @@ function createBulwark(ctx: GameContext, actor: EnemyActor): BulwarkBehavior {
       s.shellLeft = 0;
       s.shellIndex = 0;
       s.fired = 0;
+      s.arcLeft = 0;
+      s.arcFree = 0;
       s.tube = hash01(actor.id, 2) < 0.5 ? -1 : 1;
       s.front = 0;
       s.ringY = p.y;
@@ -871,7 +906,8 @@ function createBulwark(ctx: GameContext, actor: EnemyActor): BulwarkBehavior {
         (gait.rests[i] as THREE.Vector3).set(p.x + lx * cos, p.y, p.z - lx * sin);
       }
       gait.plant();
-      pose(0);
+      s.dt = 0;
+      pose();
     },
 
     update(dt: number): void {
@@ -893,7 +929,8 @@ function createBulwark(ctx: GameContext, actor: EnemyActor): BulwarkBehavior {
       ctx.enemies.moveGround(actor, drive, dt);
       act(dt);
       voice(dt);
-      pose(dt);
+      s.dt = dt;
+      pose();
     },
 
     animate(dt: number): void {
@@ -912,7 +949,8 @@ function createBulwark(ctx: GameContext, actor: EnemyActor): BulwarkBehavior {
       ring = NO_TELEGRAPH;
       drive.set(0, 0, 0);
       actor.velocity.set(0, 0, 0);
-      pose(dt);
+      s.dt = dt;
+      pose();
     },
 
     filterDamage(hit: Readonly<DamageInfo>, baseDamage: number, result: DamageResult): number {
@@ -995,7 +1033,8 @@ function createBulwark(ctx: GameContext, actor: EnemyActor): BulwarkBehavior {
       }
       if (sparks.due(playerDt)) puff(ctx, 'enemySparks', actor.aimPoint);
       actor.velocity.set(0, 0, 0);
-      pose(playerDt);
+      s.dt = playerDt;
+      pose();
     },
 
     onDespawn(): void {

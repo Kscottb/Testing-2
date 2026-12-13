@@ -50,7 +50,7 @@ import {
 } from '../elite/lancerModel';
 import { aimLimb } from '../elite/limb';
 import { beamHitsBody, trackPoint } from '../elite/lock';
-import { setGlowMix } from '../shared/build';
+import { setGlow } from '../shared/build';
 import { NO_BEAM, NO_LOOP, burst, fxOptions, puff, say, sayOwned } from '../shared/feedback';
 import { StateMachine } from '../shared/fsm';
 import { HitFlash, StreamTicker } from '../shared/pose';
@@ -85,6 +85,7 @@ const SEEK_NEAR_TRIES = 4;
 const SEEK_RELAX_TRIES = 8;
 const SEEK_GIVE_UP_TRIES = 16;
 const WAYPOINT_REACH = 0.55;
+const PERCH_REACH = 0.25;
 const WALK_TURN_RATE = 4;
 /** Seconds of getting nowhere before it looks for another perch, and the longest walk it keeps up. */
 const STUCK_SECONDS = 1;
@@ -183,6 +184,8 @@ function createLancer(ctx: GameContext, actor: EnemyActor): LancerBehavior {
    * fraction costs a heap allocation on every write, a field of an object does not.
    */
   const s = {
+    /** Seconds the pose advances by: set before pose(), so that no fraction crosses a call. */
+    dt: 0,
     dx: 0,
     dz: 0,
     dist: 0,
@@ -262,7 +265,8 @@ function createLancer(ctx: GameContext, actor: EnemyActor): LancerBehavior {
   };
 
   /** Rest points of the feet in the world, the gait, and each leg hung between its hip and its foot. */
-  const poseLegs = (dt: number): void => {
+  const poseLegs = (): void => {
+    const dt = s.dt;
     const p = actor.position;
     const sin = Math.sin(actor.yaw);
     const cos = Math.cos(actor.yaw);
@@ -275,7 +279,8 @@ function createLancer(ctx: GameContext, actor: EnemyActor): LancerBehavior {
       (gait.rests[i] as THREE.Vector3).set(p.x + lx * cos + lz * sin, p.y, p.z - lx * sin + lz * cos);
     }
     const before = gait.moving;
-    gait.update(dt, actor.velocity);
+    gait.dt = dt;
+    gait.update(actor.velocity);
     // A foot that has just lifted off comes down on the floor that is THERE (stairs, ramps).
     if (gait.moving >= 0 && gait.moving !== before) {
       const to = (gait.feet[gait.moving] as Foot).to;
@@ -297,26 +302,32 @@ function createLancer(ctx: GameContext, actor: EnemyActor): LancerBehavior {
   };
 
   /** Head, lens and lights. */
-  const poseHead = (dt: number): void => {
+  const poseHead = (): void => {
+    const dt = s.dt;
     const hit = flash.update(dt);
     s.flinch = s.flinch > 0.004 ? s.flinch * Math.exp(-9 * dt) : 0;
     s.recoil = s.recoil > 0.004 ? s.recoil * Math.exp(-7 * dt) : 0;
-    head.rotation.set(s.headPitch + s.recoil * 0.22 + s.flinch * 0.12, s.headYaw - actor.yaw, s.flinch * 0.1);
+    // Component by component: three fractions handed to Euler.set() would be boxed on the way.
+    const turn = head.rotation;
+    turn.x = s.headPitch + s.recoil * 0.22 + s.flinch * 0.12;
+    turn.y = s.headYaw - actor.yaw;
+    turn.z = s.flinch * 0.1;
     head.position.z = s.recoil * 0.14;
     rig.rotation.x = s.recoil * 0.06;
     // The lens heats from its accent to the lock colour as the charge builds.
     const locked = state.state === 'lock' ? 1 : 0;
     s.glow = damp(s.glow, charging() ? 0.25 + s.progress * 0.75 : 0, 14, dt);
     lens.scale.setScalar(1 + s.glow * 0.25 + locked * 0.15);
-    setGlowMix(lensGlow, def.accent, LOCK_COLOR, locked, lerp(LANCER_LENS_GLOW, LENS_CHARGED, s.glow) * (1 - s.flinch * 0.4) + hit * FLASH_GLOW);
+    setGlow(lensGlow, locked === 1 ? LOCK_COLOR : def.accent, lerp(LANCER_LENS_GLOW, LENS_CHARGED, s.glow) * (1 - s.flinch * 0.4) + hit * FLASH_GLOW);
     chassis.emissiveIntensity = LANCER_CHASSIS_GLOW + s.glow * 3 + hit * FLASH_GLOW;
   };
 
-  const pose = (dt: number): void => {
-    s.plant = damp(s.plant, planted() ? 1 : 0, 9, dt);
+  /** Pose everything for a step of `s.dt` seconds (a field: see the note on `s`). */
+  const pose = (): void => {
+    s.plant = damp(s.plant, planted() ? 1 : 0, 9, s.dt);
     place();
-    poseLegs(dt);
-    poseHead(dt);
+    poseLegs();
+    poseHead();
   };
 
   /** Turn the head toward the world point `at` by at most `step` radians (SNAP = onto it at once). */
@@ -544,7 +555,8 @@ function createLancer(ctx: GameContext, actor: EnemyActor): LancerBehavior {
       let wx = at.x - p.x;
       let wz = at.z - p.z;
       let d = Math.sqrt(wx * wx + wz * wz);
-      if (d < WAYPOINT_REACH) {
+      // The perch itself is reached more exactly than the corners on the way: its line of fire was tested THERE.
+      if (d < (s.waypoint >= path.count - 1 ? PERCH_REACH : WAYPOINT_REACH)) {
         s.waypoint++;
         if (s.waypoint >= path.count) {
           state.go('settle');
@@ -578,7 +590,8 @@ function createLancer(ctx: GameContext, actor: EnemyActor): LancerBehavior {
     s.lineLeft -= dt;
     if (s.lineLeft <= 0) {
       s.lineLeft = LINE_REFRESH;
-      s.clear = ctx.enemies.hasLineOfSight(actor.id) && clearFrom(p) ? 1 : 0;
+      // Judged from the lens, like the perch was: the hub sits lower and a crate at its feet must not blind it.
+      s.clear = clearFrom(p) ? 1 : 0;
     }
     s.unseen = s.clear === 1 ? 0 : s.unseen + dt;
     if (s.unseen > sightPatience) {
@@ -754,7 +767,8 @@ function createLancer(ctx: GameContext, actor: EnemyActor): LancerBehavior {
         (gait.rests[i] as THREE.Vector3).set(p.x + lx * cos + lz * sin, p.y, p.z - lx * sin + lz * cos);
       }
       gait.plant();
-      pose(0);
+      s.dt = 0;
+      pose();
     },
 
     update(dt: number): void {
@@ -762,7 +776,8 @@ function createLancer(ctx: GameContext, actor: EnemyActor): LancerBehavior {
       s.clock += dt;
       if (s.hurtGap > 0) s.hurtGap -= dt;
       if (s.cooldown > 0) s.cooldown -= dt;
-      if (s.rushLeft > 0) s.rushLeft -= dt;
+      // The time it stands its ground after it was rushed runs on the perch, not on the way there.
+      if (s.rushLeft > 0 && state.state !== 'seek' && state.state !== 'walk') s.rushLeft -= dt;
       const p = actor.position;
       const feet = ctx.player.position;
       s.dx = feet.x - p.x;
@@ -778,7 +793,8 @@ function createLancer(ctx: GameContext, actor: EnemyActor): LancerBehavior {
       }
       gaze(dt);
       voice(dt);
-      pose(dt);
+      s.dt = dt;
+      pose();
     },
 
     animate(dt: number): void {
@@ -794,7 +810,8 @@ function createLancer(ctx: GameContext, actor: EnemyActor): LancerBehavior {
       drive.set(0, 0, 0);
       actor.velocity.set(0, 0, 0);
       s.headPitch = damp(s.headPitch, 0, 4, dt);
-      pose(dt);
+      s.dt = dt;
+      pose();
     },
 
     onDamaged(): void {

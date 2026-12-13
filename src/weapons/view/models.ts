@@ -85,14 +85,19 @@ const screenEuler = new THREE.Euler();
 const screenNormal = new THREE.Vector3();
 const quarterTurn = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
 
+/** Housing of the ammo screen: thickness, edge chamfer and how far the pane floats above its top face (metres). */
+const SCREEN_THICKNESS = 0.014;
+const SCREEN_CHAMFER = 0.004;
+const SCREEN_GAP = 0.0007;
+
 /** The ammo screen: sculpts its housing (tilted back by `rx`, rolled by `rz`) and returns the lit pane on top of it. */
 function screen(s: Sculpt, mats: ViewMaterials, w: number, x: number, y: number, z: number, rx: number, rz = 0): THREE.Mesh {
   const h = w / 2;
-  s.paint(T.dark, F.polymer).slab(w + 0.008, 0.014, h + 0.022, 0.004, x, y, z, rx, 0, rz);
+  s.paint(T.dark, F.polymer).slab(w + 0.008, SCREEN_THICKNESS, h + 0.022, SCREEN_CHAMFER, x, y, z, rx, 0, rz);
   const m = mesh('readout', new THREE.PlaneGeometry(w, h), mats.readout);
   m.quaternion.setFromEuler(screenEuler.set(rx, 0, rz, 'YXZ'));
   screenNormal.set(0, 1, 0).applyQuaternion(m.quaternion);
-  m.position.set(x, y, z).addScaledVector(screenNormal, 0.0076);
+  m.position.set(x, y, z).addScaledVector(screenNormal, SCREEN_THICKNESS / 2 + Sculpt.swell(SCREEN_CHAMFER) + SCREEN_GAP);
   m.quaternion.multiply(quarterTurn);
   return m;
 }
@@ -145,7 +150,7 @@ function buildVector(s: Sculpt, mats: ViewMaterials, flashGeo: THREE.BufferGeome
   s.paint(T.dark, F.polymer).slab(0.034, 0.012, 0.06, 0.003, 0, 0.074, -0.03);
   s.box(0.004, 0.04, 0.008, -0.016, 0.098, -0.052).box(0.004, 0.04, 0.008, 0.016, 0.098, -0.052).box(0.036, 0.004, 0.008, 0, 0.12, -0.052);
   s.paint(T.glow, F.glow).box(0.0028, 0.0028, 0.001, 0, 0.1, -0.052);
-  const readout = screen(s, mats, 0.038, 0, 0.066, 0.062, 0.55);
+  const readout = screen(s, mats, 0.044, 0, 0.066, 0.064, 0.55);
   s.paint(T.steel, F.metal).box(0.004, 0.03, 0.07, 0.027, 0.036, -0.04);
   const body = s.build();
 
@@ -193,7 +198,7 @@ function buildBreaker(s: Sculpt, mats: ViewMaterials, flashGeo: THREE.BufferGeom
     s.paint(T.brass, F.brass).tube(0.0095, 0.022, 8, -0.05, 0.016, -0.015 + 0.03 * i, 0.0095, Math.PI / 2);
     s.paint(T.shell, F.shell).tube(0.0093, 0.036, 8, -0.05, 0.044, -0.015 + 0.03 * i, 0.0093, Math.PI / 2);
   }
-  const readout = screen(s, mats, 0.04, 0, 0.072, 0.045, 0.5);
+  const readout = screen(s, mats, 0.046, 0, 0.057, 0.08, 0.5);
   const body = s.build();
 
   s.paint(T.rubber, F.rubber).slab(0.068, 0.054, 0.15, 0.014, 0, 0.004, -0.3);
@@ -290,7 +295,7 @@ function buildHornet(s: Sculpt, mats: ViewMaterials, flashGeo: THREE.BufferGeome
   // Ring sight.
   s.paint(T.dark, F.polymer).box(0.006, 0.022, 0.006, 0, 0.141, -0.08).ring(0.017, 0.003, 0.005, 12, 0, 0.166, -0.08);
   s.paint(T.glow, F.glow).box(0.0025, 0.0025, 0.001, 0, 0.166, -0.08);
-  const readout = screen(s, mats, 0.042, 0, 0.124, 0.065, 0.5);
+  const readout = screen(s, mats, 0.05, 0, 0.124, 0.068, 0.5);
   const body = s.build();
 
   // The rack is built around its own axis and placed on the gun by the mesh position.

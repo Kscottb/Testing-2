@@ -81,7 +81,15 @@ export class Sculpt {
     return this.add(new THREE.BoxGeometry(w, h, d), x, y, z, rx, ry, rz);
   }
 
-  /** Box along z whose four long edges are chamfered by `c` (the workhorse of every receiver and shroud). */
+  /** How far the bevelled waist of a slab with chamfer `c` stands proud of its nominal w x h section (metres). */
+  static swell(c: number): number {
+    return c * 0.7;
+  }
+
+  /**
+   * Box along z whose four long edges are chamfered by `c` (the workhorse of every receiver and shroud).
+   * Its ends are bevelled too, so between them the section is `swell(c)` larger all round than w x h.
+   */
   slab(w: number, h: number, d: number, c: number, x: number, y: number, z: number, rx = 0, ry = 0, rz = 0): this {
     const hw = w / 2;
     const hh = h / 2;
@@ -96,7 +104,7 @@ export class Sculpt {
     shape.lineTo(-hw, hh - k);
     shape.lineTo(-hw, -hh + k);
     shape.closePath();
-    const e = Math.min(k * 0.7, d * 0.2);
+    const e = Math.min(Sculpt.swell(k), d * 0.2);
     const g = new THREE.ExtrudeGeometry(shape, { depth: d - 2 * e, bevelEnabled: e > 0, bevelThickness: e, bevelSize: e, bevelSegments: 1, steps: 1 });
     g.translate(0, 0, -(d - 2 * e) / 2);
     return this.add(g, x, y, z, rx, ry, rz);

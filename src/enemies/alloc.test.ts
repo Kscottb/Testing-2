@@ -32,7 +32,8 @@ const CROWD = 24;
 /**
  * Bytes of boxing garbage per enemy and substep a kind may produce while fighting / while frozen.
  * Measured when these were set: skitter 100 / 3, tick 20 / 3 (rolling under an unreachable player; about
- * 110 on open floor), riveter 190 / 67.
+ * 110 on open floor), riveter 190 / 67. The elite kinds, measured when their rows were added: wasp
+ * 120 / 3, lancer 110 / 67, bulwark 50..125 / 35.
  */
 const ACTIVE_CEILING = 360;
 const FROZEN_CEILING = 128;
@@ -137,10 +138,13 @@ describe('per-substep heap cost', () => {
     ['skitter', 9],
     ['tick', 14],
     ['riveter', 16],
+    ['wasp', 18],
+    ['lancer', 24],
+    ['bulwark', 14],
   ])('a %s pack stays under the boxing ceiling, fighting and frozen', (type, distance) => {
     const rig = quietPack(type, distance);
-    // Out of reach overhead: the pack keeps hunting for the whole reading instead of dying or winning.
-    rig.player.position.y = type === 'riveter' ? 0 : 6;
+    // Out of reach overhead: the melee packs keep hunting for the whole reading instead of dying or winning.
+    rig.player.position.y = type === 'skitter' || type === 'tick' ? 6 : 0;
     settle(rig);
     expect(rig.enemies.aliveCount).toBe(PACK);
     expect(bytesPerStep(rig, ACTIVE_CEILING * PACK) / PACK).toBeLessThan(ACTIVE_CEILING);

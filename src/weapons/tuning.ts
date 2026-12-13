@@ -16,6 +16,8 @@ export const SWITCH = {
   LOWER_SECONDS: 0.13,
   /** Share of the raise after which the new weapon may fire (the last bit is settle animation). */
   READY_AT: 0.85,
+  /** Seconds the weapon takes to sink out of view when its owner dies. */
+  DEATH_LOWER_SECONDS: 0.3,
 } as const;
 
 export const RELOAD = {
@@ -55,7 +57,7 @@ export const MAGAZINE_RELOAD: Readonly<Record<WeaponId, MagazineReloadSpec>> = {
 
 export const ROUND_RELOAD: RoundReloadSpec = { open: 0.75, insertAt: 0.55, close: 0.7 };
 
-/** Seconds without a shot after which a burst counts as over and the recoil pattern starts again. */
+/** The shape of a weapon's recoil over a burst; the amounts are the weapon table's recoilPitch / recoilYaw. */
 export interface RecoilSpec {
   /** Pitch multiplier per shot of a burst; the last entry repeats. */
   readonly climb: readonly number[];
@@ -146,6 +148,9 @@ export const LOOP_RETRY_SECONDS = 0.25;
 
 /** The last rounds of a magazine announce themselves: share of the magazine and at least this many rounds. */
 export const LOW_AMMO = { SHARE: 0.25, MIN_ROUNDS: 2, MAX_ROUNDS: 8, PITCH_RISE: 0.7, FIRE_PITCH_RISE: 0.09 } as const;
+
+/** View-space shift (metres) of the point a spent case is released at when fully aimed; scaled by the aim amount. */
+export const CASING_ADS_SHIFT = { x: 0.04, y: -0.035, z: -0.22 } as const;
 
 /** ADS vignette level at full aim: plain sights and scoped weapons. */
 export const ADS_VIGNETTE = { SIGHTS: 0.45, SCOPE: 1 } as const;

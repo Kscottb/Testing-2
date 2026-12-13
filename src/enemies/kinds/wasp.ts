@@ -167,6 +167,8 @@ function createWasp(ctx: GameContext, actor: EnemyActor): WaspBehavior {
    * fraction costs a heap allocation on every write, a field of an object does not.
    */
   const s = {
+    /** Seconds this substep advances by: set once, so that no fraction crosses a call between the steps below. */
+    dt: 0,
     // what update() measured this substep
     dx: 0,
     dz: 0,
@@ -238,7 +240,8 @@ function createWasp(ctx: GameContext, actor: EnemyActor): WaspBehavior {
   };
 
   /** Bank into the turn, nose down into a dive, jolt when hit. */
-  const poseBody = (dt: number): void => {
+  const poseBody = (): void => {
+    const dt = s.dt;
     const sin = Math.sin(actor.yaw);
     const cos = Math.cos(actor.yaw);
     const v = actor.velocity;
@@ -255,7 +258,8 @@ function createWasp(ctx: GameContext, actor: EnemyActor): WaspBehavior {
   };
 
   /** Wings, eye and plume. */
-  const poseLights = (dt: number): void => {
+  const poseLights = (): void => {
+    const dt = s.dt;
     const v = actor.velocity;
     const hit = flash.update(dt);
     const thrust = clamp(Math.sqrt(v.x * v.x + v.y * v.y + v.z * v.z) / Math.max(actor.speed, 1), 0, 1.6);
@@ -274,11 +278,12 @@ function createWasp(ctx: GameContext, actor: EnemyActor): WaspBehavior {
     setGlow(plumeGlow, def.accent, WASP_PLUME_GLOW * burn * (0.7 + thrust * 0.6));
   };
 
-  const pose = (dt: number): void => {
+  /** Pose everything for a step of `s.dt` seconds (a field: see the note on `s`). */
+  const pose = (): void => {
     s.lift = hoverBob(s.clock, s.phase, 0.05, 0.55) - s.flinch * 0.05;
     place();
-    poseBody(dt);
-    poseLights(dt);
+    poseBody();
+    poseLights();
   };
 
   /** World position of the muzzle of one gun (side +1 right, -1 left) into `out`. */
@@ -387,7 +392,8 @@ function createWasp(ctx: GameContext, actor: EnemyActor): WaspBehavior {
   };
 
   /** Circle the target at the orbit radius, apart from the other wasps. */
-  const orbit = (dt: number): void => {
+  const orbit = (): void => {
+    const dt = s.dt;
     const d = s.dist;
     s.cruise = actor.speed * ORBIT_SPEED;
     if (d < 1e-3) {
@@ -409,7 +415,7 @@ function createWasp(ctx: GameContext, actor: EnemyActor): WaspBehavior {
   };
 
   /** Where it wants to go this substep: `want` (unit XZ), s.cruise (m/s) and s.wantedY. */
-  const steer = (dt: number): void => {
+  const steer = (): void => {
     switch (state.state) {
       case 'approach':
         s.cruise = actor.speed;
@@ -418,7 +424,7 @@ function createWasp(ctx: GameContext, actor: EnemyActor): WaspBehavior {
         if (s.dist <= orbitRadius * 1.15) state.go('orbit');
         break;
       case 'orbit':
-        orbit(dt);
+        orbit();
         break;
       case 'windup':
         // It brakes and turns in: the shriek and the flare come from a wasp that hangs in the air.
@@ -444,7 +450,8 @@ function createWasp(ctx: GameContext, actor: EnemyActor): WaspBehavior {
   };
 
   /** Fly it: acceleration limits, the manager's integrator, and the facing. */
-  const fly = (dt: number): void => {
+  const fly = (): void => {
+    const dt = s.dt;
     const p = actor.position;
     const diving = state.state === 'run';
     accelerateXZ(drive, want.x * s.cruise, want.z * s.cruise, diving ? RUN_ACCEL : ACCEL, dt);
@@ -465,7 +472,8 @@ function createWasp(ctx: GameContext, actor: EnemyActor): WaspBehavior {
   };
 
   /** The strafing run in progress: the burst, the pull-up, and when it ends. */
-  const run = (dt: number): void => {
+  const run = (): void => {
+    const dt = s.dt;
     if (s.passed === 0 && s.dx * s.runX + s.dz * s.runZ < PASS_MARGIN) s.passed = 1;
     if (s.shotsLeft > 0) {
       if (actor.stun > 0 || !ctx.enemies.canAttack) {
@@ -482,7 +490,8 @@ function createWasp(ctx: GameContext, actor: EnemyActor): WaspBehavior {
   };
 
   /** The gun side of the state machine. */
-  const attack = (dt: number): void => {
+  const attack = (): void => {
+    const dt = s.dt;
     switch (state.state) {
       case 'approach':
         s.flare = damp(s.flare, 0, 8, dt);
@@ -514,7 +523,7 @@ function createWasp(ctx: GameContext, actor: EnemyActor): WaspBehavior {
         break;
       case 'run':
         s.flare = damp(s.flare, s.shotsLeft > 0 ? 1 : 0, 14, dt);
-        run(dt);
+        run();
         break;
       case 'climb':
         s.flare = damp(s.flare, 0, 8, dt);
@@ -526,7 +535,8 @@ function createWasp(ctx: GameContext, actor: EnemyActor): WaspBehavior {
   };
 
   /** Buzz loop, idle chatter, damage smoke. */
-  const voice = (dt: number): void => {
+  const voice = (): void => {
+    const dt = s.dt;
     // One look at the loop every LOOP_REFRESH: start it when it is missing (audio was just unlocked,
     // or the mixer had no voice to spare a moment ago), steer it when it runs.
     s.loopLeft -= dt;
@@ -693,7 +703,8 @@ function createWasp(ctx: GameContext, actor: EnemyActor): WaspBehavior {
       frame.position.set(0, 0, 0);
       blur.visible = true;
       plume.visible = true;
-      pose(0);
+      s.dt = 0;
+      pose();
     },
 
     update(dt: number): void {
@@ -708,11 +719,12 @@ function createWasp(ctx: GameContext, actor: EnemyActor): WaspBehavior {
       s.dist = Math.sqrt(s.dx * s.dx + s.dz * s.dz);
       s.unseen = ctx.enemies.hasLineOfSight(actor.id) ? 0 : s.unseen + dt;
       s.floor = ctx.nav.heightAt(p.x, p.z, s.floor);
-      steer(dt);
-      fly(dt);
-      attack(dt);
-      voice(dt);
-      pose(dt);
+      s.dt = dt;
+      steer();
+      fly();
+      attack();
+      voice();
+      pose();
     },
 
     animate(dt: number): void {
@@ -727,7 +739,8 @@ function createWasp(ctx: GameContext, actor: EnemyActor): WaspBehavior {
       drive.set(0, 0, 0);
       actor.velocity.set(0, 0, 0);
       s.flare = damp(s.flare, 0, 8, dt);
-      pose(dt);
+      s.dt = dt;
+      pose();
     },
 
     onDamaged(): void {

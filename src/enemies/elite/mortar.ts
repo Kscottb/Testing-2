@@ -27,13 +27,3 @@ export function leadGround<T extends Vec3Like>(position: Vec3Like, velocity: Vec
   out.z = position.z + velocity.z * seconds * lead;
   return out;
 }
-
-/** Height of a lob `t` seconds after it left `y0` with the vertical speed `vy`. */
-export function lobHeight(y0: number, vy: number, gravity: number, t: number): number {
-  return y0 + vy * t - 0.5 * gravity * t * t;
-}
-
-/** How far above its launch height a lob with the vertical speed `vy` rises. */
-export function lobApex(vy: number, gravity: number): number {
-  return vy > 0 && gravity > 0 ? (vy * vy) / (2 * gravity) : 0;
-}

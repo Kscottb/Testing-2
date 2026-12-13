@@ -71,6 +71,7 @@ describe('arsenal: state', () => {
     expect(rig.arsenal.spread).toBeLessThan(1e-4);
     rig.arsenal.standDown();
     expect(rig.player.ads).toEqual({ amount: 0, zoom: 1, moveMul: 1 });
+    expect(rig.player.speedMultipliers.weapon).toBe(1);
     expect(rig.ctx.render.post.adsVignette).toBe(0);
     expect(rig.arsenal.ads).toBe(0);
   });
@@ -85,6 +86,26 @@ describe('arsenal: state', () => {
     expect(rig.events).toEqual([]);
     expect(rig.arsenal.ledger.shotsFired).toBe(0);
     expect(rig.base.combat.projectileCount).toBe(0);
+  });
+
+  it('lowers the weapon of a dead player and raises it again when he is back', () => {
+    const rig = createWeaponsRig();
+    rig.hold('ads');
+    rig.run(0.4);
+    rig.base.player.alive = false;
+    rig.hold('fire');
+    rig.run(0.5);
+    expect(rig.arsenal.feed.lowered).toBe(1);
+    expect(rig.player.ads).toEqual({ amount: 0, zoom: 1, moveMul: 1 });
+    expect(rig.ctx.render.post.adsVignette).toBe(0);
+    expect(rig.of('weapon:fired')).toEqual([]);
+    rig.base.player.alive = true;
+    rig.step(1 / 60);
+    expect(rig.of('weapon:fired')).toEqual([]);
+    rig.run(WEAPONS.vector.equipSeconds + 0.1);
+    expect(rig.arsenal.feed.lowered).toBe(0);
+    expect(rig.arsenal.switching).toBe(false);
+    expect(rig.of('weapon:fired').length).toBeGreaterThan(0);
   });
 });
 
@@ -475,19 +496,21 @@ describe('arsenal: extras and perks', () => {
     expect([rig.arsenal.ledger.shotsFired, rig.arsenal.ledger.shotsHit]).toEqual([1, 1]);
   });
 
-  it('a direct rocket hit arcs on the next update; splash, melee and grenades never do', () => {
+  it('a direct rocket hit arcs on the next update; splash, melee, grenades and absorbed hits never do', () => {
     const rig = createWeaponsRig();
     rig.ctx.mods.chainLightning = 2;
     const primary = rig.enemy({ x: 0, y: 1.65, z: 30, radius: 0.5, hp: 1e6 });
     const other = rig.enemy({ x: 3, y: 1.65, z: 30, radius: 0.5, hp: 1e6 });
     const info = rig.base.info(100, { weapon: 'hornet' });
-    rig.arsenal.enemyStruck(primary.id, primary.center, { ...info, splash: true });
-    rig.arsenal.enemyStruck(primary.id, primary.center, { ...info, weapon: 'grenade' });
-    rig.arsenal.enemyStruck(primary.id, primary.center, { ...info, weapon: 'melee' });
-    rig.arsenal.enemyStruck(primary.id, primary.center, { ...info, weapon: 'vector' });
+    rig.arsenal.enemyStruck(primary.id, primary.center, { ...info, splash: true }, 100);
+    rig.arsenal.enemyStruck(primary.id, primary.center, { ...info, weapon: 'grenade' }, 100);
+    rig.arsenal.enemyStruck(primary.id, primary.center, { ...info, weapon: 'melee' }, 100);
+    rig.arsenal.enemyStruck(primary.id, primary.center, { ...info, weapon: 'vector' }, 100);
+    // A rocket a shield swallowed whole starts nothing either.
+    rig.arsenal.enemyStruck(primary.id, primary.center, info, 0);
     rig.step();
     expect(other.taken).toEqual([]);
-    rig.arsenal.enemyStruck(primary.id, primary.center, info);
+    rig.arsenal.enemyStruck(primary.id, primary.center, info, 100);
     expect(other.taken).toEqual([]);
     rig.step();
     expect(other.taken).toEqual([100 * CHAIN.DAMAGE_SHARE]);

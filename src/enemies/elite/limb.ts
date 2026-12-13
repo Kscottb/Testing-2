@@ -17,13 +17,14 @@ const az = new THREE.Vector3();
 /**
  * Hang `part` from `from` so that it points at `to`, its front turned as far toward `front` as the
  * direction allows. With `length` (the modelled length of the segment) it is stretched to reach `to`
- * exactly; without, it keeps its size. Returns the distance between the two points.
+ * exactly; without, it keeps its size. It returns nothing on purpose: a fraction handed back from a
+ * call the optimiser did not inline is boxed on the heap.
  */
-export function aimLimb(part: THREE.Object3D, from: THREE.Vector3, to: THREE.Vector3, front: THREE.Vector3, length = 0): number {
+export function aimLimb(part: THREE.Object3D, from: THREE.Vector3, to: THREE.Vector3, front: THREE.Vector3, length = 0): void {
   ay.subVectors(from, to);
   const reach = ay.length();
   part.position.copy(from);
-  if (reach < 1e-6) return 0;
+  if (reach < 1e-6) return;
   ay.multiplyScalar(1 / reach);
   az.copy(front).addScaledVector(ay, -front.dot(ay));
   if (az.lengthSq() < 1e-8) {
@@ -36,7 +37,6 @@ export function aimLimb(part: THREE.Object3D, from: THREE.Vector3, to: THREE.Vec
   ax.crossVectors(ay, az);
   part.quaternion.setFromRotationMatrix(basis.makeBasis(ax, ay, az));
   if (length > 0) part.scale.y = reach / length;
-  return reach;
 }
 
 /**

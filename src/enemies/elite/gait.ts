@@ -5,7 +5,7 @@
  * The legs are then hung between hip and foot (limb.ts), so a planted foot never slides.
  *
  * The owner writes `rests` (where each foot would stand if the machine stood still, in world space,
- * on the floor) before every update. The tuning lives in fields, not in arguments: fractions that cross
+ * on the floor) and `dt` before every update. The tuning lives in fields, not in arguments: fractions that cross
  * a call are boxed on the heap, and this runs for every legged machine on every substep.
  */
 import * as THREE from 'three';
@@ -32,6 +32,8 @@ export class Gait {
   lift = 0.3;
   /** A step lands this many seconds of the body's movement ahead of the rest point. */
   lead = 0.2;
+  /** Seconds the next update() advances by: written by the owner (a field, not an argument, for the reason above). */
+  dt = 0;
   /** Index of the foot that came down in the last update(), or -1. */
   landed = -1;
   /** Index of the foot in the air right now, or -1. */
@@ -58,8 +60,8 @@ export class Gait {
     this.moving = -1;
   }
 
-  /** Advance by `dt`; `velocity` is the body's (the swing leads it). */
-  update(dt: number, velocity: THREE.Vector3): void {
+  /** Advance by `dt` seconds; `velocity` is the body's (the swing leads it). */
+  update(velocity: THREE.Vector3): void {
     this.landed = -1;
     let moving = this.moving;
     if (moving < 0) {
@@ -85,7 +87,7 @@ export class Gait {
       this.moving = moving;
     }
     const foot = this.feet[moving] as Foot;
-    foot.t += dt / this.stepSeconds;
+    foot.t += this.dt / this.stepSeconds;
     if (foot.t >= 1) {
       foot.t = 1;
       foot.at.copy(foot.to);

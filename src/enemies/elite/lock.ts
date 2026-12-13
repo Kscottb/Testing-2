@@ -1,19 +1,8 @@
 /**
- * The lancer's shot, as arithmetic: the timeline of a charge (track, lock, fire), the lag of the
- * tracking laser and the test of the beam against an upright body. Pure functions.
+ * The lancer's shot, as arithmetic: the lag of the tracking laser and the test of the beam against an
+ * upright body. Pure functions.
  */
 import type { Vec3Like } from '../../core/types';
-
-export type LockStage = 'track' | 'lock' | 'fire';
-
-/**
- * Stage of a charge `time` seconds after it began: the laser tracks for `telegraph - lock` seconds,
- * holds still for the last `lock` seconds, and the beam fires at `telegraph`.
- */
-export function lockStage(time: number, telegraph: number, lock: number): LockStage {
-  if (time >= telegraph) return 'fire';
-  return time >= telegraph - lock ? 'lock' : 'track';
-}
 
 /**
  * Move the tracked `point` toward `target` with the time constant `lag` (seconds): against a target

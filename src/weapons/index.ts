@@ -69,9 +69,9 @@ export function createWeaponSystem(ctx: GameContext): WeaponSystem {
       // Projectile pulls are settled when combat confirms what the rocket did.
       listen('hit:confirmed', (e) => arsenal.hitConfirmed(e.weapon));
       // Direct rocket hits are only known from the enemy events (chain lightning).
-      listen('enemy:damaged', (e) => arsenal.enemyStruck(e.enemy.id, e.enemy.aimPoint, e.info));
+      listen('enemy:damaged', (e) => arsenal.enemyStruck(e.enemy.id, e.enemy.aimPoint, e.info, e.result.dealt));
       listen('enemy:killed', (e) => {
-        arsenal.enemyStruck(e.enemy.id, e.position, e.info);
+        arsenal.enemyStruck(e.enemy.id, e.position, e.info, e.info.amount);
         if (e.byPlayer && e.crit) arsenal.critKill(e.position, e.enemy.id, e.weapon);
       });
       listen('player:jumped', () => rig?.jumped());

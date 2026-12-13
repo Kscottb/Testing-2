@@ -8,7 +8,7 @@
  */
 import { clearFxOptions, makeFxOptions, makeSoundOptions } from '../../core/make';
 import type { FxOptionsScratch } from '../../core/make';
-import type { EnemyKindFxId, EnemyKindSoundId, GameContext, LoopHandle, TelegraphHandle, Vec3Like } from '../../core/types';
+import type { BeamHandle, EnemyKindFxId, EnemyKindSoundId, GameContext, LoopHandle, TelegraphHandle, Vec3Like } from '../../core/types';
 
 const sound = makeSoundOptions();
 const fx = makeFxOptions();
@@ -29,6 +29,15 @@ export const NO_TELEGRAPH: TelegraphHandle = Object.freeze({
   setRadius(): void {},
   setProgress(): void {},
   cancel(): void {},
+});
+
+/** What a kind holds while it draws no beam. */
+export const NO_BEAM: BeamHandle = Object.freeze({
+  active: false,
+  set(): void {},
+  setIntensity(): void {},
+  setColor(): void {},
+  stop(): void {},
 });
 
 /** Positional one-shot bound to the actor: cut when it dies, stands down or is removed. */

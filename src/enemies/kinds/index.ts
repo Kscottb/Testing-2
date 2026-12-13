@@ -6,5 +6,6 @@ import type { EnemyKind } from '../../core/types';
 import { riveterKind } from './riveter';
 import { skitterKind } from './skitter';
 import { tickKind } from './tick';
+import { waspKind } from './wasp';
 
-export const ENEMY_KINDS: readonly EnemyKind[] = [skitterKind, tickKind, riveterKind];
+export const ENEMY_KINDS: readonly EnemyKind[] = [skitterKind, tickKind, riveterKind, waspKind];

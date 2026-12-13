@@ -110,7 +110,19 @@ export const ENEMIES: Readonly<Record<EnemyType, EnemyDef>> = {
       /** Length of one strafing run in seconds. */
       runSeconds: 2.2,
       aimError: 0.035,
+      /** Wasps closer than this to each other steer apart while they circle. */
       avoidRadius: 2.5,
+      /** Radius of the circle it flies around its target between runs. */
+      orbitRadius: 15,
+      /** Speed of a strafing run as a multiple of its cruise speed. */
+      runSpeedMul: 1.45,
+      /** Height above the floor it dives down to on a run (below its hover band on purpose). */
+      diveAltitude: 2.7,
+      /** Metres along the run line over which the burst walks its impacts up to and past the target. */
+      stitchLength: 5,
+      /** Staged death: gravity of the spin-down and the longest fall before it bursts in the air. */
+      fallGravity: 15,
+      fallSeconds: 3.5,
     },
   },
   tick: {
@@ -176,7 +188,7 @@ export const ENEMIES: Readonly<Record<EnemyType, EnemyDef>> = {
     spawnKind: 'ground',
     tokenCost: 2,
     mass: 3,
-    accent: PALETTE.enemy,
+    accent: PALETTE.elite,
     tuning: {
       /** The laser stops tracking this long before the beam fires. */
       lockSeconds: 0.3,
@@ -185,6 +197,23 @@ export const ENEMIES: Readonly<Record<EnemyType, EnemyDef>> = {
       shotsPerPerch: 2,
       /** Beam half-width used for the hit test against the player. */
       beamRadius: 0.35,
+      /** Time constant in seconds with which the tracking laser trails its target. */
+      trackLag: 0.1,
+      /** Knockback of the beam (m/s for mass 1). */
+      beamKnockback: 5,
+      /** A target closer than this makes it give up its perch (at most once every rushCooldown seconds). */
+      rushRange: 9,
+      rushCooldown: 7,
+      /** Seconds it takes to plant its feet before it may charge, and to settle after a shot. */
+      plantSeconds: 0.45,
+      recoverSeconds: 0.55,
+      /** A new perch lies at least this far from the old one, and preferably within relocateMax of it. */
+      relocateMin: 7,
+      relocateMax: 28,
+      /** Seconds without a line of fire after which it looks for a new perch. */
+      sightPatience: 2.5,
+      /** Metres a hit throws the tracking laser off its target. */
+      flinchKick: 0.6,
     },
   },
   bulwark: {
@@ -212,23 +241,49 @@ export const ENEMIES: Readonly<Record<EnemyType, EnemyDef>> = {
     spawnKind: 'heavy',
     tokenCost: 2,
     mass: 12,
-    accent: PALETTE.enemy,
+    accent: PALETTE.elite,
     tuning: {
       shieldHp: 250,
       shieldRegenDelay: 5,
       shieldRegenRate: 45,
       /** Half-angle of the frontal shield arc in radians. */
       shieldArc: 1.05,
+      /** A broken shield comes back once it has recharged to this fraction of its pool. */
+      shieldRestore: 0.4,
+      /** Seconds it reels, open and unable to act, when its shield breaks. */
+      staggerSeconds: 2.5,
       mortarRadius: 4.5,
       mortarCount: 2,
       /** Flight time of a mortar = its ground telegraph. */
       mortarSeconds: 1.4,
+      /** Wind-up before the first shell, pause between shells, and the closest target it lobs at. */
+      mortarWindup: 0.8,
+      mortarInterval: 0.4,
+      mortarMinRange: 5.5,
+      /** Fraction of the target's movement during the flight that the first shell anticipates. */
+      mortarLead: 0.85,
+      /** Random miss of each shell in metres. */
+      mortarScatter: 1.1,
+      /** Gravity of the high arc, and of the flat one it falls back to under a ceiling. */
+      mortarGravity: 22,
+      mortarLowGravity: 9,
       stompRange: 4.5,
       stompRadius: 6.5,
       stompDamage: 30,
       stompWindup: 0.7,
       stompCooldown: 5,
+      /** Speed of the shock front in m/s, the height above the floor it reaches, and its knockback. */
+      stompSpeed: 13,
+      stompHeight: 0.7,
+      stompKnockback: 9,
       turnRate: 1.3,
+      /** Below this health fraction it is enraged: shorter pauses, more shells, a faster walk. */
+      enrageHealth: 0.3,
+      enrageCooldownMul: 0.6,
+      enrageMortars: 1,
+      enrageSpeedMul: 1.3,
+      /** Length of its staged death (the reactor overloads, then the frame bursts). */
+      deathSeconds: 1.1,
     },
   },
   conductor: {

@@ -9,6 +9,7 @@ import { clearDamageInfo, clearDamageResult, makeDamageInfo, makeDamageResult, m
 import { createRng } from '../core/rng';
 import type {
   Aabb,
+  BeamHandle,
   BoxDesc,
   CollisionWorld,
   DamageInfo,
@@ -73,6 +74,34 @@ export interface RigLoop {
   active: boolean;
 }
 
+export interface RigBeam {
+  kind: string;
+  owner: number;
+  /** 0 = persistent until stopped. */
+  seconds: number;
+  color: number | undefined;
+  from: THREE.Vector3;
+  to: THREE.Vector3;
+  intensity: number;
+  active: boolean;
+}
+
+export interface RigShake {
+  x: number;
+  y: number;
+  z: number;
+  trauma: number;
+  radius: number;
+}
+
+export interface RigDecal {
+  kind: string;
+  x: number;
+  y: number;
+  z: number;
+  boxId: number;
+}
+
 export interface RigExplosion {
   x: number;
   y: number;
@@ -97,6 +126,10 @@ export interface RigProjectile {
   faction: Faction;
   ownerId: number;
   damage: number;
+  gravity: number;
+  splashRadius: number;
+  splashDamage: number;
+  landingTelegraph: number;
 }
 
 export interface RigEvent {
@@ -149,17 +182,24 @@ export interface EnemyRig {
     center: THREE.Vector3;
     velocity: THREE.Vector3;
     alive: boolean;
+    /** Standing on something (ctx.player.grounded). */
+    grounded: boolean;
     hp: number;
     targetId: number;
     /** Copies of every hit that reached the player. */
     taken: DamageInfo[];
     /** Called at the end of each hit (lets a test kill the player in the middle of a substep). */
     onHit: ((info: DamageInfo) => void) | null;
+    /** Every ctx.player.addShakeAt call. */
+    shakes: RigShake[];
   };
   fx: {
     spawns: RigFx[];
     telegraphs: RigTelegraph[];
     bolts: { fromY: number; x: number; y: number; z: number; light: boolean }[];
+    /** Every fx.beam call: persistent ones stay `active` until stopped or cancelled by owner. */
+    beams: RigBeam[];
+    decals: RigDecal[];
     lights: number;
     cancelled: number[];
   };
@@ -222,7 +262,7 @@ export function createEnemyRig(options: RigOptions = {}): EnemyRig {
   const game: EnemyRig['game'] = { mode: 'playing', errors: [] };
   const debug = { god: false, infiniteAmmo: false, freezeAi: false, freeCamera: false, hideUi: false, bot: false };
   const mods = makeModifiers();
-  const fx: EnemyRig['fx'] = { spawns: [], telegraphs: [], bolts: [], lights: 0, cancelled: [] };
+  const fx: EnemyRig['fx'] = { spawns: [], telegraphs: [], bolts: [], beams: [], decals: [], lights: 0, cancelled: [] };
   const audio: EnemyRig['audio'] = { sounds: [], loops: [], stopped: [], unlocked: true };
   const render: EnemyRig['render'] = { flashes: [], warmed: 0 };
   const combat: EnemyRig['combat'] = { targets: new Map(), explosions: [], projectiles: [], cleared: [] };
@@ -240,10 +280,12 @@ export function createEnemyRig(options: RigOptions = {}): EnemyRig {
     center: new THREE.Vector3(0.5, 0.9, 0.5),
     velocity: new THREE.Vector3(),
     alive: true,
+    grounded: true,
     hp: 1000,
     targetId: 1,
     taken: [],
     onHit: null,
+    shakes: [],
   };
   const playerResult = makeDamageResult();
   const playerTarget: HitTarget = {
@@ -318,6 +360,10 @@ export function createEnemyRig(options: RigOptions = {}): EnemyRig {
         faction: opts.faction,
         ownerId: opts.ownerId,
         damage: opts.damage,
+        gravity: opts.gravity ?? 0,
+        splashRadius: opts.splashRadius ?? 0,
+        splashDamage: opts.splashDamage ?? opts.damage,
+        landingTelegraph: opts.landingTelegraph ?? 0,
       });
       return ++nextId;
     },
@@ -364,6 +410,7 @@ export function createEnemyRig(options: RigOptions = {}): EnemyRig {
 
   const deadLoop: LoopHandle = { active: false, setPosition() {}, setVolume() {}, setPitch() {}, stop() {} };
   const deadTelegraph: TelegraphHandle = { active: false, setPosition() {}, setRadius() {}, setProgress() {}, cancel() {} };
+  const deadBeam: BeamHandle = { active: false, set() {}, setIntensity() {}, setColor() {}, stop() {} };
 
   const fakeFx = {
     spawn(id: string, p: Vec3Like, o?: { scale?: number; charge?: number }): void {
@@ -410,11 +457,49 @@ export function createEnemyRig(options: RigOptions = {}): EnemyRig {
     lightFlash(): void {
       fx.lights++;
     },
+    beam(from: Vec3Like, to: Vec3Like, o: { kind: string; color?: number; seconds?: number; owner?: number }): BeamHandle {
+      if (!record) return deadBeam;
+      const seconds = o.seconds ?? 0.12;
+      const entry: RigBeam = {
+        kind: o.kind,
+        owner: o.owner ?? 0,
+        seconds,
+        color: o.color,
+        from: new THREE.Vector3(from.x, from.y, from.z),
+        to: new THREE.Vector3(to.x, to.y, to.z),
+        intensity: 1,
+        // A one-shot beam fades by itself: only a persistent one is a live handle.
+        active: seconds === 0,
+      };
+      fx.beams.push(entry);
+      return {
+        get active(): boolean {
+          return entry.active;
+        },
+        set(a: Vec3Like, b: Vec3Like): void {
+          if (!entry.active) return;
+          entry.from.set(a.x, a.y, a.z);
+          entry.to.set(b.x, b.y, b.z);
+        },
+        setIntensity(value: number): void {
+          if (entry.active) entry.intensity = value;
+        },
+        setColor(color: number): void {
+          if (entry.active) entry.color = color;
+        },
+        stop(): void {
+          entry.active = false;
+        },
+      };
+    },
     cancelOwner(id: number): void {
       if (record) fx.cancelled.push(id);
       for (const t of fx.telegraphs) if (t.owner === id) t.active = false;
+      for (const b of fx.beams) if (b.owner === id) b.active = false;
     },
-    decal(): void {},
+    decal(kind: string, p: Vec3Like, _normal?: Vec3Like, _size?: number, boxId?: number): void {
+      if (record) fx.decals.push({ kind, x: p.x, y: p.y, z: p.z, boxId: boxId ?? -1 });
+    },
     tracer(): void {},
     damageNumber(): void {},
   };
@@ -499,6 +584,12 @@ export function createEnemyRig(options: RigOptions = {}): EnemyRig {
       height: 1.8,
       get alive(): boolean {
         return player.alive;
+      },
+      get grounded(): boolean {
+        return player.grounded;
+      },
+      addShakeAt(p: Vec3Like, trauma: number, radius: number): void {
+        if (record) player.shakes.push({ x: p.x, y: p.y, z: p.z, trauma, radius });
       },
       get targetId(): number {
         return player.targetId;

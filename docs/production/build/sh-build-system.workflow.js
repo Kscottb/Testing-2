@@ -64,6 +64,10 @@ const peerText = peer && M[peer]
   ? ' Another engineer is building the ' + M[peer].role + ' system in the same working tree at the same time as you: its files change under you and can be broken for a minute in mid-edit. If the game fails to boot, a test outside your directory fails or the type-check reports a file outside your directory, wait a minute and try again before you conclude anything, and never edit their files.'
   : ''
 
+// Set args.extra to one more reading item: usually the reports of the finished systems this one builds on.
+const extra = (args && args.extra) || ''
+const extraLines = extra ? ['6. ' + extra] : []
+
 // Set args.handover when a previous run of this key was interrupted: a few lines on the state it left behind.
 const handover = (args && args.handover) || ''
 const handoverLines = handover
@@ -87,6 +91,7 @@ const PROMPT = [
   '3. The contract ' + REPO + '/src/core/types.ts (about 4,400 lines): the whole header first (conventions, frame pipeline, clocks, feedback ownership, levels / impulses / handles, error containment, rendering conventions: every sentence there binds you), then every section your Contract pointers name, completely, then the interface of every other system you call. You may skim sections that have nothing to do with you. Also read src/core/constants.ts, make.ts, math.ts, palette.ts and pool.ts: use those helpers instead of duplicating them.',
   '4. What you replace: ' + m.stub + ' , and the data tables you read or tune in src/data/.',
   '5. src/core/debug.ts (the window.__SH debug API) and tools/harness.mjs, so you can drive the real game in a headless browser.',
+  ...extraLines,
   '',
   'STATE OF THE REPO: ' + doneText + '. Every other system is still a tiny gray-box stub that only satisfies the interface (it does the minimum: a placeholder shape or nothing on screen, no sound, a few lines of text for the HUD). Code only against the contract, never against the internals of a stub or of another system.' + peerText,
   '',

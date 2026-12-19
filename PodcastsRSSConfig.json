@@ -1,0 +1,132 @@
+{
+  "name": "Podcasts (RSS)",
+  "description": "Any podcast, straight from its RSS feed. Add shows by feed address, search Apple Podcasts, fyyd or gpodder.net, and bring your subscriptions over from AntennaPod. Unofficial.",
+  "author": "Community plugin",
+  "authorUrl": "",
+  "scriptUrl": "./PodcastsRSSScript.js",
+  "version": 1,
+  "iconUrl": "./PodcastsRSSIcon.png",
+  "id": "49def593-1877-4ba5-bab0-f7456aee9fe6",
+  "scriptSignature": "",
+  "scriptPublicKey": "",
+  "packages": [
+    "Http"
+  ],
+  "allowEval": false,
+  "allowUrls": [
+    "everywhere"
+  ],
+  "settings": [
+    {
+      "variable": "showHome",
+      "name": "Top podcasts on Home",
+      "description": "Show the newest episode of each show in Apple's top podcasts chart on the Home tab",
+      "type": "Boolean",
+      "default": "true"
+    },
+    {
+      "variable": "countryIndex",
+      "name": "Country",
+      "description": "Which country's chart and search results to use",
+      "type": "Dropdown",
+      "default": "0",
+      "options": [
+        "US - United States",
+        "GB - United Kingdom",
+        "CA - Canada",
+        "AU - Australia",
+        "NZ - New Zealand",
+        "IE - Ireland",
+        "DE - Germany",
+        "AT - Austria",
+        "CH - Switzerland",
+        "FR - France",
+        "BE - Belgium",
+        "NL - Netherlands",
+        "LU - Luxembourg",
+        "ES - Spain",
+        "PT - Portugal",
+        "IT - Italy",
+        "GR - Greece",
+        "SE - Sweden",
+        "NO - Norway",
+        "DK - Denmark",
+        "FI - Finland",
+        "IS - Iceland",
+        "PL - Poland",
+        "CZ - Czechia",
+        "SK - Slovakia",
+        "HU - Hungary",
+        "RO - Romania",
+        "BG - Bulgaria",
+        "HR - Croatia",
+        "SI - Slovenia",
+        "EE - Estonia",
+        "LV - Latvia",
+        "LT - Lithuania",
+        "UA - Ukraine",
+        "TR - Turkey",
+        "IL - Israel",
+        "AE - United Arab Emirates",
+        "SA - Saudi Arabia",
+        "EG - Egypt",
+        "ZA - South Africa",
+        "NG - Nigeria",
+        "KE - Kenya",
+        "GH - Ghana",
+        "IN - India",
+        "PK - Pakistan",
+        "BD - Bangladesh",
+        "LK - Sri Lanka",
+        "ID - Indonesia",
+        "MY - Malaysia",
+        "SG - Singapore",
+        "PH - Philippines",
+        "TH - Thailand",
+        "VN - Vietnam",
+        "JP - Japan",
+        "KR - South Korea",
+        "TW - Taiwan",
+        "HK - Hong Kong",
+        "MX - Mexico",
+        "BR - Brazil",
+        "AR - Argentina",
+        "CL - Chile",
+        "CO - Colombia",
+        "PE - Peru",
+        "EC - Ecuador",
+        "VE - Venezuela",
+        "UY - Uruguay",
+        "CR - Costa Rica",
+        "PA - Panama",
+        "GT - Guatemala",
+        "DO - Dominican Republic"
+      ]
+    },
+    {
+      "variable": "directoryIndex",
+      "name": "Podcast directory",
+      "description": "Where the Creators search looks for podcasts",
+      "type": "Dropdown",
+      "default": "0",
+      "options": [
+        "Apple Podcasts",
+        "fyyd",
+        "gpodder.net",
+        "All three"
+      ]
+    },
+    {
+      "variable": "hideExplicit",
+      "name": "Hide explicit results",
+      "description": "Leave shows and episodes marked explicit out of Home and search. Podcasts you subscribe to are not filtered.",
+      "type": "Boolean",
+      "default": "false"
+    }
+  ],
+  "changelog": {
+    "1": [
+      "First release."
+    ]
+  }
+}

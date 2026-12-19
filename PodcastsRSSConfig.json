@@ -4,11 +4,11 @@
   "author": "Community plugin",
   "authorUrl": "",
   "scriptUrl": "./PodcastsRSSScript.js",
-  "version": 1,
+  "version": 2,
   "iconUrl": "./PodcastsRSSIcon.png",
   "id": "49def593-1877-4ba5-bab0-f7456aee9fe6",
-  "scriptSignature": "",
-  "scriptPublicKey": "",
+  "scriptSignature": "Hmcwx5chUluzKmdRp+lIWSrxBDU81U/sXSulOQczdbiEagiVX5q1LL9E5jDjZqqPsdPbVV006324pPcgvFHpH+7CHpAtdzN+MYDhRiU1Wnceb7s7ciKHxA6hsQ/38vIs1W7Zdp0tzLFOGETv7Hs+QcO6ShxCRPmtFKzbY0rkiAAKiGxau0qcmEHmDzY4cQSiJIza7bKroT6Q7A60avvSxMYyy16TM1JoqOHVbk+gYvpW/bmKtXPFXxX/3Bxth7u9YeXJHKAgUYEo0PntwHVfOIn25teGp7oKuPCSsYjR2cTb7iTdvQ+kchMuqe4LbFh5ylvTPF5G+tHF8lDJiYEN3Q==",
+  "scriptPublicKey": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA2qcikCPNfoiU73sjCn3eqZcPv0qhi2BB0tOt6dVIlGdWVLJr3VdaO7pKxkUW1ig7r3fAFoQUj5dwUr6sxr+ze1rhJSGn3CLF4CyvxOV4B5A2mLEPIGKfCanC78YmX2y0J2mzhik/schUPWiroKexg0Z/t8Xs76yDVeFRoWLNnFSBKY5XB5o0bBSS3fljE2OAtPewAt38/bDPNxKo2BkoHwF87cUcbbjT/EwgRlDiK5a9v7ndDcxlHpfofQJ1iLr2CPqShZrMEjJzQrhOaYsD/jJVzqcrfSrQWd766syNYoVllwcQMROgcIWwaC1SUrBWbY0MKvxlycM3Ikwvms2nXwIDAQAB",
   "packages": [
     "Http"
   ],
@@ -127,6 +127,9 @@
   "changelog": {
     "1": [
       "First release."
+    ],
+    "2": [
+      "The plugin is now signed, so Grayjay can check that the script and its updates come from the same author."
     ]
   }
 }

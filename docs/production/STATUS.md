@@ -39,8 +39,8 @@ cannot finish cleanly in one session is split into smaller parts first.
 | 0 | foundation, combat, fx | done |
 | 1 | world + render | done (took two runs: the first, on Nov 21, hit the usage limit with both builds in their final checks; the second, on Nov 28, audited and finished them) |
 | 2 | player + enemies-core (manager, skitter, tick, riveter) | done (Dec 6, one run) |
-| 3 | weapons + enemies-elite (wasp, lancer, bulwark) | next |
-| 4 | director + boss (conductor) | |
+| 3 | weapons + enemies-elite (wasp, lancer, bulwark) | weapons done (Dec 13). enemies-elite was cut off by the usage limit in its live checks; the Dec 20 run finishes it |
+| 4 | director + boss (conductor) | director takes the second slot of the Dec 20 run; boss is next |
 | 5 | ui + audio | |
 | 6 | integration: resolve the systems' contract requests and integration notes, full bot campaign without god mode, first playable single-file build | |
 | 7 | review and fix round 1: gameplay / balance, bug hunt | |
@@ -64,9 +64,12 @@ cannot finish cleanly in one session is split into smaller parts first.
    that an interruption never leaves work only on the container.
    A system that returns no report was interrupted: it is the first thing the next push finishes, before
    anything new starts. To finish it, commit the partial tree, run the baseline gates on it, read the end of
-   the interrupted agent's transcript and `<scratch>/<key>/HANDOVER.md` (every build keeps that running log),
+   the interrupted agent's transcript if the container still has it, and `build/<key>.handover.md` (every
+   build keeps that running log inside the repository, so the snapshots carry it to the remote),
    and launch the same script with an extra `handover` argument: a few lines on what was already built and
    verified. The new engineer audits the existing code, finishes it and reports.
+   Parts are taken in table order, two per run: when a run only has one part of a row left, the first
+   part of the next row takes the second slot. Integration and the later rows never run beside a system build.
 5. **When both are in**: run all gates on the combined tree (step 2 plus
    `node tools/campaign.mjs --mode dist --god 1`), fix or record any failure, mark the push done here, commit,
    push, and stop. Never start a third system in the same push.
@@ -79,7 +82,11 @@ early-morning hour (moved from Saturday 9:36 PM on Nov 29) is meant to start on 
 Measured cost of a push of two systems: roughly 40 % of one five-hour session and about 6 % of the weekly
 allowance. That only holds when the five-hour window is fresh: on Nov 21 the window had been open for about
 two and a half hours when the push began, and both builds were cut off 75 minutes in. The Dec 6 push, the
-first in the Sunday 3:36 AM slot, ran start to finish in about two hours without touching the limit.
+first in the Sunday 3:36 AM slot, ran start to finish in about two hours without touching the limit. The
+Dec 13 push was cut off 97 minutes in, and the container was replaced during the week: only the pushed
+snapshots survived (about 20 minutes of the elite-enemies work, its log and its lab scripts were lost).
+Since then the running log and the reusable lab scripts live in the repository (`build/<key>.handover.md`,
+`tools/lab/<key>/`).
 
 ### Notes for the later pushes
 

@@ -54,6 +54,10 @@ const m = M[key]
 if (!m) throw new Error('unknown module key: ' + key)
 const done = (args && args.done) || []
 const scratch = SCRATCH + '/' + key
+// Inside the repository on purpose: the lead's snapshot commits carry both to the remote, and the scratch
+// directory does not survive a container restart.
+const logPath = DOCS + '/build/' + key + '.handover.md'
+const labDir = REPO + '/tools/lab/' + key
 const doneText = done.length
   ? 'these systems are already the real implementations: ' + done.join(', ') + ' (plus core, physics and nav, which are finished foundation code)'
   : 'only core, physics and nav are finished foundation code so far'
@@ -73,7 +77,7 @@ const handover = (args && args.handover) || ''
 const handoverLines = handover
   ? [
       '',
-      'YOU ARE TAKING OVER INTERRUPTED WORK. A previous engineer built this system and was cut off before reporting; the code in your directory is theirs. Do not start over and do not restyle what works. Read ALL of it first (every file in your directory, tests included), then: (1) audit it against the contract and against every bullet of the assignment, one by one, with the eyes of a reviewer who did not write it, and list the gaps and bugs you find; (2) fix them; (3) finish whatever verification is still missing in the running game; (4) run the gates; (5) write the report. The previous engineer left no notes, so reconstruct the contract requests, judgement calls and integration notes from the code and its comments as you read. What is known about the state they left:',
+      'YOU ARE TAKING OVER INTERRUPTED WORK. A previous engineer built this system and was cut off before reporting; the code in your directory is theirs. Do not start over and do not restyle what works. Read ALL of it first (every file in your directory, tests included), then: (1) audit it against the contract and against every bullet of the assignment, one by one, with the eyes of a reviewer who did not write it, and list the gaps and bugs you find; (2) fix them; (3) finish whatever verification is still missing in the running game; (4) run the gates; (5) write the report. If ' + logPath + ' exists it is their running log: read it first and keep appending to it. Where it is missing or thin, reconstruct the contract requests, judgement calls and integration notes from the code and its comments as you read. What is known about the state they left:',
       handover,
     ]
   : []
@@ -95,11 +99,12 @@ const PROMPT = [
   '',
   'STATE OF THE REPO: ' + doneText + '. Every other system is still a tiny gray-box stub that only satisfies the interface (it does the minimum: a placeholder shape or nothing on screen, no sound, a few lines of text for the HUD). Code only against the contract, never against the internals of a stub or of another system.' + peerText,
   '',
-  'YOU OWN: ' + m.owns + ' . Edit nothing else (brief section 7). Your dev-server port is ' + m.port + ' . Your scratch directory is ' + scratch + ' (create it; all temporary files and screenshots go there).',
+  'YOU OWN: ' + m.owns + ' . Edit nothing else (brief section 7). Your dev-server port is ' + m.port + ' . Your scratch directory is ' + scratch + ' (create it; all temporary files and screenshots go there; it does not survive a container restart). Two more paths are yours: your running log ' + logPath + ' and the directory ' + labDir + ' for the verification scripts worth keeping (see HOW TO WORK).',
   ...handoverLines,
   '',
   'HOW TO WORK',
-  '- Keep a running log in ' + scratch + '/HANDOVER.md from the start and append to it after every milestone: what is implemented, what you have verified live and how, and every contract request, judgement call and integration note the moment you make or notice it. If you are interrupted, the next engineer continues from that file, so never let it fall more than one milestone behind.',
+  '- Keep a running log in ' + logPath + ' from the start and append to it after every milestone: what is implemented, what you have verified live and how, and every contract request, judgement call and integration note the moment you make or notice it. The lead commits snapshots of the working tree while you work, so this file is what survives if you are interrupted: the next engineer continues from it. Never let it fall more than one milestone behind.',
+  '- Put the harness scripts a later engineer or reviewer will want to rerun (the ones that drive your system in the running game and print measurements or take screenshots) in ' + labDir + ' as plain .mjs files that take the port and the output directory as arguments, with a two-line comment on top saying what each checks. Throwaway probes and all images stay in the scratch directory.',
   '- Plan the module layout first: several focused files inside your directory; the entry point keeps the factory name and signature the contract prescribes.',
   '- Implement everything in the assignment. Where the assignment, the brief and the contract disagree, the contract wins. Where the contract is silent, the rulings in brief section 8 apply, then your best judgement: record every such judgement call in your report.',
   '- Performance is part of correctness: no allocation in per-frame paths (pool, reuse scratch objects), instancing or merged geometry to stay inside the draw-call budgets of the brief, never change the number of lights, no shader recompiles at runtime, everything warmed in init().',
